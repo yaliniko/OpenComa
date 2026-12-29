@@ -1,0 +1,8 @@
+servis/target/
+gorevler/
+__pycache__/
+
+# Gizli bilgiler
+.env
+.env.*
+anahtar.txt

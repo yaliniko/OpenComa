@@ -1,0 +1,143 @@
+//! Bir görevi yürütür: ajana görevi verir, model ve internet isteklerini denetler, dosyaları taşır.
+//! Kullanım: servis <vm-guid> <ayar.json> <anahtar.txt> <ajan.py> <görev klasörü>
+mod ag;
+mod anahtar;
+mod dosya;
+mod gunluk;
+mod hv;
+mod model;
+
+use gunluk::{Gunluk, kisalt, temizle};
+use serde_json::{Value, json};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
+
+const PORT: u32 = 5001; // VM'deki baslat.py ve ajan.py ile aynı olmalı
+const EN_FAZLA_SATIR: u64 = 4 << 20;
+const EN_FAZLA_BAGLANTI: usize = 128;
+
+struct Gorev {
+    metin: String,
+    ajan: String,
+    klasor: PathBuf,
+    cikti_bayt: u64,
+    model: Mutex<model::Model>,
+    gunluk: Gunluk,
+    bitti: Sender<(i32, String)>,
+}
+
+impl Gorev {
+    fn isle(&self, vm: &TcpStream) -> io::Result<()> {
+        let gecersiz = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
+        let mut okuyucu = BufReader::new(vm);
+        let mut satir = Vec::new();
+        (&mut okuyucu).take(EN_FAZLA_SATIR).read_until(b'\n', &mut satir)?;
+        if satir.last() != Some(&b'\n') {
+            return Err(gecersiz("mesaj yarım veya çok büyük"));
+        }
+        let mesaj: Value = serde_json::from_slice(&satir)?;
+        let mut cikis = vm;
+        let cevap = match mesaj["tur"].as_str().unwrap_or_default() {
+            "ag" => return ag::isle(okuyucu, vm, &self.gunluk),
+            "girdi" => return dosya::gonder(&self.klasor.join("girdi"), vm),
+            "gorev_al" => json!({"gorev": self.metin, "ajan": self.ajan}),
+            "gunluk" => {
+                self.gunluk.yaz(&kisalt(mesaj["metin"].as_str().unwrap_or_default(), 2000));
+                json!({"alindi": true})
+            }
+            "model" => self.model.lock().unwrap().cagir(&mesaj, &self.gunluk),
+            "cikti" => {
+                let atlanan = dosya::al(&self.klasor.join("cikti"), &mesaj["dosyalar"], &mut okuyucu, self.cikti_bayt)?;
+                json!({"alindi": true, "atlanan": atlanan})
+            }
+            "bitti" => {
+                let kod = mesaj["kod"].as_i64().filter(|k| [0, 5, 6, 8].contains(k)).ok_or_else(|| gecersiz("geçersiz kod"))?;
+                writeln!(cikis, "{}", json!({"alindi": true}))?;
+                let _ = self.bitti.send((kod as i32, temizle(mesaj["sonuc"].as_str().unwrap_or_default())));
+                return Ok(());
+            }
+            _ => return Err(gecersiz("bilinmeyen mesaj türü")),
+        };
+        writeln!(cikis, "{cevap}")
+    }
+}
+
+fn calistir() -> Result<i32, String> {
+    let arg: Vec<String> = std::env::args().skip(1).collect();
+    let [vm, ayar, anahtar, ajan, klasor] = arg.as_slice() else {
+        return Err("Kullanım: servis <vm-guid> <ayar.json> <anahtar.txt> <ajan.py> <görev klasörü>".into());
+    };
+    let oku = |yol: &str| std::fs::read_to_string(yol).map(|m| m.trim_start_matches('\u{feff}').to_string()).map_err(|e| format!("{yol}: {e}"));
+    let vm = hv::guid(vm).ok_or("VM kimliği geçersiz")?;
+    let ayar = model::Ayar::coz(&serde_json::from_str(&oku(ayar)?).map_err(|e| format!("ayar.json: {e}"))?)?;
+    let klasor = PathBuf::from(klasor);
+    let (sure, cikti_bayt) = (ayar.sure, ayar.cikti_bayt);
+    let anahtar = anahtar::oku(anahtar).map_err(|e| e.to_string())?;
+    let (bitti, bekle) = channel();
+    let gorev = Arc::new(Gorev {
+        metin: oku(&klasor.join("gorev.txt").to_string_lossy())?,
+        ajan: oku(ajan)?,
+        gunluk: Gunluk::ac(&klasor).map_err(|e| e.to_string())?,
+        model: Mutex::new(model::Model::yeni(ayar, anahtar)),
+        klasor: klasor.clone(),
+        cikti_bayt,
+        bitti,
+    });
+    let dinleyici = hv::Dinleyici::ac(vm, PORT).map_err(|e| format!("VM dinlenemedi: {e}"))?;
+    println!("Dinleniyor.");
+
+    let paylasilan = gorev.clone();
+    std::thread::spawn(move || {
+        let acik = Arc::new(AtomicUsize::new(0));
+        loop {
+            let baglanti = match dinleyici.kabul() {
+                Ok(b) => b,
+                Err(e) => {
+                    paylasilan.gunluk.yaz(&format!("! Bağlantı kabul edilemedi: {e}"));
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    continue;
+                }
+            };
+            if acik.fetch_add(1, Ordering::SeqCst) >= EN_FAZLA_BAGLANTI {
+                acik.fetch_sub(1, Ordering::SeqCst);
+                continue; // bağlantı burada kapanır
+            }
+            let (gorev, acik) = (paylasilan.clone(), acik.clone());
+            std::thread::spawn(move || {
+                if let Err(e) = gorev.isle(&baglanti) {
+                    // Karşı tarafın bağlantıyı kesmesi olağandır, geçersiz mesaj değildir.
+                    if e.kind() == io::ErrorKind::InvalidData {
+                        gorev.gunluk.yaz(&format!("! Mesaj reddedildi: {e}"));
+                    }
+                }
+                drop(baglanti);
+                acik.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+
+    let (kod, sonuc) = bekle.recv_timeout(sure).unwrap_or_else(|_| {
+        gorev.gunluk.yaz("! süre limiti doldu.");
+        (7, "Süre limiti doldu.".into())
+    });
+    // Süre dolduğunda model çağrısı hâlâ sürüyor olabilir; kilidi bekleme.
+    let (kod, kullanim) = match gorev.model.try_lock() {
+        Ok(m) => (if m.limit_doldu { 7 } else { kod }, format!("adım: {} | harcama: ${:.4}", m.adim, m.harcama)),
+        Err(_) => (kod, "adım ve harcama bilinmiyor (çağrı sürüyordu)".into()),
+    };
+    let ozet = format!("{sonuc}\n\nÇıkış kodu: {kod} | {kullanim}");
+    std::fs::write(klasor.join("sonuc.txt"), &ozet).map_err(|e| e.to_string())?;
+    println!("\n--- Sonuç ---\n{ozet}");
+    Ok(kod)
+}
+
+fn main() {
+    std::process::exit(calistir().unwrap_or_else(|e| {
+        eprintln!("HATA: {e}");
+        1
+    }))
+}
