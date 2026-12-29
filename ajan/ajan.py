@@ -4,6 +4,7 @@
 Her görevde host'tan gelir, değişince VM'i yeniden kurmak gerekmez."""
 import json
 import os
+import platform
 import shutil
 import signal
 import socket
@@ -17,10 +18,10 @@ VEKIL_PORT = 3128
 VEKIL = f"http://127.0.0.1:{VEKIL_PORT}"
 CIKTI_SINIRI = 12000
 
-TALIMAT = """Sen kullanıcının bilgisayarındaki yalıtılmış bir Debian 12 sanal makinesinde çalışan bir ajansın.
+TALIMAT = """Sen kullanıcının bilgisayarındaki yalıtılmış bir Debian 13 (XFCE masaüstü) sanal makinesinde çalışan bir ajansın.
 - Görevi `terminal` aracıyla yap. Parolasız sudo kullanabilirsin.
 - İnternet yalnızca HTTP vekilinden açık (http_proxy ayarlı). apt, pip, curl ve git https çalışır; ping, ssh ve ev ağı çalışmaz.
-- Sistem yalın: curl, git, pip kurulu olmayabilir. Önce `sudo apt-get update`, sonra `sudo apt-get install -y paket` ile kur. pip için sanal ortam (python3-venv) kullan.
+- curl, git, jq, ripgrep, python3-venv ve Google Chrome kurulu. Başka paket gerekirse `sudo apt-get install -y paket` ile kur. pip için sanal ortam kullan.
 - Kullanıcının verdiği dosyalar `girdi/` klasöründe. Kullanıcıya teslim edeceğin dosyaları `cikti/` klasörüne koy; yalnızca orası ona ulaşır.
 - Etkileşimli program açma. Soru soramazsın, makul olanı seçip devam et.
 - Bitirmeden önce sonucu bir komutla doğrula.
@@ -147,11 +148,12 @@ def sistemi_hazirla():
     if socket.gethostname() != "ajan-vm":
         return
     depo = "http://deb.debian.org"
+    surum = platform.freedesktop_os_release()["VERSION_CODENAME"]
     dosyalar = {
         "/etc/apt/apt.conf.d/90ajan": f'Acquire::http::Proxy "{VEKIL}";\nAcquire::https::Proxy "{VEKIL}";\n'
                                       'Acquire::http::Pipeline-Depth "0";\nAPT::Get::Assume-Yes "true";\n',
-        "/etc/apt/sources.list": f"deb {depo}/debian bookworm main\ndeb {depo}/debian bookworm-updates main\n"
-                                 f"deb {depo}/debian-security bookworm-security main\n",
+        "/etc/apt/sources.list": f"deb {depo}/debian {surum} main\ndeb {depo}/debian {surum}-updates main\n"
+                                 f"deb {depo}/debian-security {surum}-security main\n",
         "/etc/sudoers.d/ajan-vekil": 'Defaults env_keep += "http_proxy https_proxy HTTP_PROXY HTTPS_PROXY no_proxy NO_PROXY"\n',
     }
     for yol, icerik in dosyalar.items():
@@ -227,7 +229,8 @@ def calis(gorev):
             mesajlar.append({"role": "tool", "tool_call_id": cagri["id"], "content": sonuc})
 
 
-if __name__ == "__main__":
+def ana(isle):
+    """isle(görev) → (kod, sonuç)"""
     gorev = sys.stdin.read()
     for klasor in ("girdi", "cikti"):  # önceki görevden kalanlar
         shutil.rmtree(klasor, ignore_errors=True)
@@ -237,10 +240,14 @@ if __name__ == "__main__":
     vekil_baslat()
     sistemi_hazirla()
     girdi_al()
-    kod, sonuc = calis(gorev)
+    kod, sonuc = isle(gorev)
     try:
         sonuc += cikti_gonder()
     except (OSError, ValueError) as e:
         kod, sonuc = kod or 5, f"{sonuc}\n\nÇıktı dosyaları alınamadı: {e}"
     # 7'yi yalnızca host verir; limit dolduysa bu kodu zaten kendisi uygular.
     host({"tur": "bitti", "kod": 5 if kod == 7 else kod, "sonuc": sonuc})
+
+
+if __name__ == "__main__":
+    ana(calis)

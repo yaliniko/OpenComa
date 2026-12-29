@@ -6,3 +6,7 @@ __pycache__/
 .env
 .env.*
 anahtar.txt
+
+*.iso
+gizli/
+vm/calisma/

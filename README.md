@@ -15,9 +15,21 @@ ajan.py (VM) --hvsocket--> servis (host) --> model API
 | `servis/ayar.json` | Model, fiyat ve limitler |
 | `ajan/ajan.py` | VM'deki ajan; her görevde host'tan gider |
 | `gorevler/<no>/` | Görev metni, `girdi/`, `cikti/`, `gunluk.txt`, `ag.txt`, `sonuc.txt` |
-| `deneme/02-ajan` | API anahtarı kaydı (`anahtar.ps1`) ve ilk ajan denemesi |
+| `vm/kur.ps1` | Debian 13, XFCE ve Chrome kurulu `opencoma` VM’ini kurar (yönetici) |
+| `vm/kaldir.ps1` | VM’i ve diskini siler (yönetici) |
+| `anahtar.ps1` | API anahtarını şifreleyip `gizli/` klasörüne kaydeder |
+| `deneme/02-ajan` | İlk ajan denemesi; artık kullanılmıyor |
 
-Hazırlık: `deneme/02-ajan/anahtar.ps1`, sonra `servis` klasöründe `cargo build --release`. VM kurulum script’leri Debian 13 için yeniden yazılacak; o zamana kadar kurulu `ajan-gorev` VM’i kullanılır.
+## Kurulum
+
+1. [Debian 13.8 netinst ISO](https://cdimage.debian.org/cdimage/archive/13.8.0/amd64/iso-cd/) dosyasını proje klasörüne koy.
+2. `servis` klasöründe `cargo build --release` çalıştır.
+3. `anahtar.ps1` ile API anahtarını kaydet.
+4. Yönetici PowerShell’de `vm/kur.ps1` çalıştır.
+
+Kurulum üç aşamadır: internetsiz Debian, host üzerinden XFCE ve Chrome, sonra deneme. Model kullanılmaz. İkinci veya üçüncü aşama yarıda kalırsa aynı komut kaldığı aşamadan sürer. VM: 4 çekirdek, 6 GB RAM, en fazla 40 GB disk. Canlı izlemek için `vmconnect localhost opencoma`.
+
+VM’de parola yoktur: otomatik giriş ve parolasız `sudo` açıktır.
 
 ## İnternet kuralları
 
