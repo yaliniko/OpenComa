@@ -148,6 +148,9 @@ impl Denetim {
             }
         };
         g.yaz(&format!("? {ad}: {metin}"));
+        if cevap != Cevap::CevapYok {
+            println!("  Cevap alındı, yeniden yazma. Ajan devam ediyor; modelin düşünmesi biraz sürebilir.");
+        }
         cevap
     }
 }
