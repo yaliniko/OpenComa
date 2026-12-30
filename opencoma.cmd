@@ -10,7 +10,7 @@ fltmc >nul 2>&1
 if not errorlevel 1 goto yonetici
 if "%~1"=="yukseltildi" goto yetkiyok
 set "OC_CMD=%~f0"
-powershell -NoProfile -Command "$q=[char]34; Start-Process -Verb RunAs -FilePath $env:ComSpec -ArgumentList ('/s /c '+$q+$q+$env:OC_CMD+$q+' yukseltildi'+$q)"
+powershell -NoProfile -Command "$q=[char]34; Start-Process -Verb RunAs -WindowStyle Maximized -FilePath $env:ComSpec -ArgumentList ('/s /c '+$q+$q+$env:OC_CMD+$q+' yukseltildi'+$q)"
 if errorlevel 1 goto yetkiyok
 exit /b 0
 

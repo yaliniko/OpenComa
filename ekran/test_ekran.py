@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from textual.widgets import Button, RichLog, Static
+from textual.widgets import Static
 
 import kayit
 import opencoma
@@ -48,58 +48,66 @@ class Ekran(unittest.IsolatedAsyncioTestCase):
         self.app = opencoma.OpenComa(self.kok, Sahte)
 
     async def baslat(self, pilot, gorev="deneme"):
-        self.app.screen.query_one("#metin").text = gorev
-        await pilot.press("f5")
+        self.app.istem.yaz(gorev)
+        await pilot.press("enter")
         await pilot.pause()
-        return self.app.calisan.surec
+        return self.app.surec
 
     async def bekle(self, pilot):
         await pilot.pause(0.6)
         await pilot.pause()
 
+    async def soru(self, pilot, s, **ek):
+        s.olay(**{**IZIN, **ek})
+        await self.bekle(pilot)
+        self.app.panel.sessiz = 0
+        return self.app.panel
+
+    def bloklar(self, tur=""):
+        return [b for b in self.app.query(opencoma.Blok) if not tur or b.has_class(tur)]
+
     async def test_izin(self):
         async with self.app.run_test(size=(80, 24)) as pilot:
             s = await self.baslat(pilot)
-            s.olaylar.put(("olay", IZIN))
-            await self.bekle(pilot)
-            soru = self.app.screen
-            self.assertIsInstance(soru, opencoma.IzinSorusu)
-            self.assertEqual(str(soru.query_one("#site", Static).render()), "ornek.com")
-            self.assertFalse(soru.query("#her_zaman"))
-            self.assertIsNone(self.app.focused)
-            await pilot.press("enter", "space", "1", "2", "3", "escape")
-            await self.bekle(pilot)
-            self.assertIs(self.app.screen, soru)
+            panel = await self.soru(pilot, s)
+            self.assertEqual(str(panel.query_one("#site", Static).render()), "ornek.com")
+            self.assertIs(self.app.focused, panel)
+            self.assertFalse(self.app.query_one("#kutu").display)
+            await pilot.press("enter", "3", "enter", "x", "enter")  # seçim yok, "her zaman" sunulmadı
             self.assertEqual(s.gonderilen, [])
-            await pilot.press("tab", "enter")
-            await self.bekle(pilot)
+            await pilot.press("1", "enter")
             self.assertEqual(s.gonderilen, [(7, "bir_kez")])
-            self.assertIs(self.app.screen, self.app.calisan)
+            s.olay(olay="izin_bitti", no=7, sonuc="bir kez")
+            await self.bekle(pilot)
+            self.assertIsNone(self.app.panel)
+            self.assertIs(self.app.focused, self.app.istem)
 
-            s.olay(olay="izin", no=8, site="baska.com", her_zaman=True, sure_sn=90)
-            await self.bekle(pilot)
-            await pilot.click("#her_zaman")
-            await self.bekle(pilot)
+            await self.soru(pilot, s, no=8, her_zaman=True)
+            await pilot.press("up", "up", "enter")
             self.assertEqual(s.gonderilen[-1], (8, "her_zaman"))
-
-            s.olay(olay="izin", no=9, site="uc.com", her_zaman=False, sure_sn=90)
-            await self.bekle(pilot)
-            await pilot.press("0")
-            await self.bekle(pilot)
+            await self.soru(pilot, s, no=9)
+            await pilot.press("escape")
             self.assertEqual(s.gonderilen[-1], (9, "reddet"))
+
+    async def test_izin_yazarken_gelirse(self):
+        async with self.app.run_test() as pilot:
+            s = await self.baslat(pilot)
+            s.olay(**IZIN)
+            await pilot.pause(0.3)
+            self.app.panel.sessiz = float("inf")
+            await pilot.press("1", "enter", "escape")
+            self.assertEqual(s.gonderilen, [])
 
     async def test_izin_bitti_kapatir(self):
         async with self.app.run_test() as pilot:
             s = await self.baslat(pilot)
-            s.olaylar.put(("olay", IZIN))
-            await self.bekle(pilot)
+            await self.soru(pilot, s)
             s.olay(olay="izin_bitti", no=6, sonuc="x")
             await self.bekle(pilot)
-            self.assertIsInstance(self.app.screen, opencoma.IzinSorusu)
-            await pilot.press("ctrl+q")  # sorunun üstünde onay penceresi
+            self.assertIsNotNone(self.app.panel)
             s.olay(olay="izin_bitti", no=7, sonuc="cevap gelmedi, reddedildi")
             await self.bekle(pilot)
-            self.assertIs(self.app.screen, self.app.calisan)
+            self.assertIsNone(self.app.panel)
             self.assertEqual(s.gonderilen, [])
 
     async def test_sahte_soru_ve_markup(self):
@@ -112,33 +120,37 @@ class Ekran(unittest.IsolatedAsyncioTestCase):
             s.olaylar.put(satir_coz(sahte, False))  # stderr'deki satır olay sayılmaz
             s.olay(olay="ag", metin="engel [bold]x:443 (yasak site)")
             await self.bekle(pilot)
-            self.assertIs(self.app.screen, self.app.calisan)
-            metin = "".join(satir.text for satir in self.app.screen.query_one(RichLog).lines)
-            self.assertIn("[red]kırmızı[/] [link=http://a]b[/link] [31m", metin)
-            self.assertNotIn("\u202e", metin)
-            self.assertIn("[bold]x:443", str(self.app.screen.query_one("#engeller", Static).render()))
+            self.assertIsNone(self.app.panel)
+            self.assertEqual(str(self.bloklar("ajan")[1].govde.render()), "[red]kırmızı[/] [link=http://a]b[/link] [31m")
+            self.assertIn("[bold]x:443", str(self.bloklar("uyari")[0].govde.render()))
             self.assertEqual(s.gonderilen, [])
 
-    async def test_iptal_onayi(self):
+    async def test_komut_ve_cikti(self):
         async with self.app.run_test() as pilot:
             s = await self.baslat(pilot)
-            await pilot.press("ctrl+x", "enter")  # seçili düğme "Hayır"
+            s.olay(olay="gunluk", metin="$ ls")
+            s.olay(olay="gunluk", metin="\n".join(map(str, range(10))) + "\n\n[çıkış kodu: 2]")
             await self.bekle(pilot)
+            blok = self.bloklar("komut")[0]
+            self.assertTrue(blok.has_class("olmadi"))
+            self.assertIn("+7 satır", str(blok.cikti_govde.render()))
+            await pilot.press("ctrl+o")
+            self.assertIn("çıkış kodu 2", str(blok.cikti_govde.render()))
+
+    async def test_iptal(self):
+        async with self.app.run_test() as pilot:
+            s = await self.baslat(pilot)
+            await pilot.press("escape")
             self.assertEqual(s.gonderilen, [])
-            await pilot.press("ctrl+x")
-            await pilot.click("#evet")
-            await self.bekle(pilot)
+            await pilot.press("escape", "escape", "escape")
             self.assertEqual(s.gonderilen, ["iptal"])
 
-    async def test_cikis_onayi(self):
+    async def test_cikis(self):
         async with self.app.run_test() as pilot:
             s = await self.baslat(pilot)
-            await pilot.press("ctrl+q", "escape")
-            await self.bekle(pilot)
+            await pilot.press("ctrl+q")
             self.assertEqual(s.gonderilen, [])
             await pilot.press("ctrl+q")
-            await pilot.click("#evet")
-            await self.bekle(pilot)
             self.assertEqual(s.gonderilen, ["iptal"])
             self.assertTrue(self.app.is_running)  # VM kapanana kadar bekler
             s.olaylar.put(("son", 9))
@@ -153,45 +165,41 @@ class Ekran(unittest.IsolatedAsyncioTestCase):
         (eski / "sonuc.txt").write_text("[red]tamam\nÇıkış kodu: 0 | sahte\n\nÇıkış kodu: 7 | adım: 3 | harcama: $0.0100", "utf-8")
         self.assertEqual(kayit.sonuc_oku(eski).kod, 7)
         async with self.app.run_test() as pilot:
-            ana = self.app.screen
-            satir = str(ana.query_one("#gecmis").get_option_at_index(0).prompt)
-            self.assertEqual(satir, "01.01.2026 12:00  limit doldu  3 adım $0.0100  [b]ilk satır")
-            ana.query_one("#gecmis").focus()
+            self.app.istem.yaz("/gec")
+            await pilot.pause()
             await pilot.press("enter")
-            await self.bekle(pilot)
-            self.assertIn("[red]tamam", str(self.app.screen.query_one("#sonuc", Static).render()))
-            self.assertIn("[red].txt", str(self.app.screen.query_one("#ciktilar", Static).render()))
-            await pilot.press("escape")
+            await pilot.pause()
+            self.assertEqual(self.app.menu_turu, "gecmis")
+            await pilot.press("enter")
+            await pilot.pause()
+            self.assertIn("[red]tamam", self.bloklar("sonuc")[0].metin)
+            self.assertIn("[red].txt", self.bloklar("hata")[0].metin)
+            self.assertEqual(self.app.son_klasor, eski)
             s = await self.baslat(pilot)
             s.olay(olay="bitti", kod=8, sonuc="çöktü [x]", adim=None, harcama=None)
             s.olaylar.put(("son", 8))
             await self.bekle(pilot)
-            self.assertIn("çıkış kodu 8", str(self.app.screen.query_one("#baslik", Static).render()))
-            self.assertIn("çöktü [x]", str(self.app.screen.query_one("#sonuc", Static).render()))
+            self.assertIn("çöktü [x]", self.bloklar("sonuc")[-1].metin)
+            self.assertIn("kod 8", self.bloklar("hata")[-1].metin)
+            self.assertIsNone(self.app.surec)
 
     async def test_dosya_ekleme(self):
         dosya = self.kok / "a b [1] ş.txt"
         dosya.write_text("x")
         async with self.app.run_test() as pilot:
-            ana = self.app.screen
-            ana.query_one("#yol").value = f'"{dosya}"'
-            await pilot.click("#ekle")
-            ana.query_one("#yol").value = str(self.kok / "yok")
-            await pilot.click("#ekle")
-            self.assertEqual(ana.dosyalar, [str(dosya)])
-            await pilot.press("delete")  # odak yol kutusunda değilse
-            ana.query_one("#dosyalar").focus()
-            await pilot.press("delete")
-            self.assertEqual(ana.dosyalar, [])
+            for yol in (f'"{dosya}"', str(self.kok / "yok")):
+                self.app.istem.yaz(f"/dosya {yol}")
+                await pilot.pause()
+                await pilot.press("enter")
+            self.assertEqual(self.app.dosyalar, [str(dosya)])
+            s = await self.baslat(pilot)
+            self.assertEqual((s.dosyalar, self.app.dosyalar), ([str(dosya)], []))
 
     async def test_eksik_varken_baslamaz(self):
         with mock.patch.object(kayit, "durum", lambda kok: [("API anahtarı", "kayıtlı değil", "anahtar")]):
             async with self.app.run_test() as pilot:
-                self.assertTrue(self.app.screen.query_one("#baslat", Button).disabled)
-                self.app.screen.query_one("#metin").text = "x"
-                await pilot.press("f5")
-                await pilot.pause()
-                self.assertIsNone(self.app.calisan)
+                self.assertIsNone(await self.baslat(pilot))
+                self.assertIn("/anahtar", self.bloklar("uyari")[0].metin)
 
     def test_temizle(self):
         self.assertEqual(temizle("a\x00\x1b\r\x9b\u2066b\n\tç"), "ab\n\tç")

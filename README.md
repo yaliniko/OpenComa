@@ -17,20 +17,22 @@ ajan.py (VM) --hvsocket--> servis (host) --> model API
 
 ## Kullanım
 
-`opencoma.cmd` dosyasına çift tıkla. Yönetici izni ister, sonra her şey tek ekrandan yapılır: görev ve dosya verme, canlı kayıt, izin soruları, sonuçlar, geçmiş, ayarlar.
+`opencoma.cmd` dosyasına çift tıkla. Yönetici izni ister, sonra sohbet düzeninde tek ekran açılır: görevi alttaki kutuya yaz, Enter'a bas; ajanın yaptıkları yukarıda akar. Her görev bağımsızdır, ajan öncekini hatırlamaz.
 
 Python 3.12 veya yenisi gerekir ([python.org](https://www.python.org/downloads/)). İlk açılışta paketler `ekran/.venv` içine kurulur (internet ister); sonraki açılışlar internetsizdir.
 
 | Tuş | İşi |
 | --- | --- |
-| F5 | Görevi başlat |
-| F2 | Ayarlar |
-| Tab, Enter | Düğme seç ve bas |
-| 0 | İzin sorusunu reddet |
-| Ctrl+X | Süren görevi iptal et |
-| Ctrl+Q | Çık (süren görev iptal edilir) |
+| Enter | Gönder |
+| Ctrl+J | Yeni satır |
+| `/` | Komut menüsü (`/dosya`, `/gecmis`, `/klasor`, `/ekran`, `/durum`, `/kurallar`, `/yardim`...) |
+| ↑ | Önceki görevi getir |
+| Ctrl+O | Uzun çıktıları aç veya kapat |
+| PageUp, PageDown | Kaydır |
+| Esc (iki kez) | Süren görevi iptal et |
+| Ctrl+Q | Çık (görev sürüyorsa iki kez; görev iptal edilir) |
 
-İzin sorusunda hiçbir düğme seçili gelmez: izin vermek için önce Tab ile seçmek veya tıklamak gerekir.
+Dosya eklemek için yolunu kutuya yapıştırmak yeter. İzin sorusu, giriş kutusunun yerinde çıkar. Başta hiçbir seçenek seçili değildir: ok veya numarayla seçip Enter'a bas, Esc reddeder.
 
 Komutla çalıştırmak da olur (yönetici PowerShell):
 
