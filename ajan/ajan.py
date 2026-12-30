@@ -5,6 +5,7 @@ Her görevde host'tan gelir, değişince VM'i yeniden kurmak gerekmez."""
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import socket
@@ -22,7 +23,7 @@ CIKTI_SINIRI = 12000
 TALIMAT = """Sen kullanıcının bilgisayarındaki yalıtılmış bir Debian 13 (XFCE masaüstü) sanal makinesinde çalışan bir ajansın.
 - Görevi `terminal` aracıyla yap. Parolasız sudo kullanabilirsin.
 - İnternet yalnızca HTTP vekilinden açık (http_proxy ayarlı). apt, pip, curl ve git https çalışır; ping, ssh ve ev ağı çalışmaz.
-- Vekil 403 verirse o adres yasaktır, dolanmaya çalışma. 428 verirse o site için izin gerekir: `izin_iste` aracını çağır, izin gelince komutu yeniden çalıştır. İzin gelmezse başka yol dene.
+- Komut sonucunda "[host: ...]" notu varsa bağlantıyı host geri çevirmiştir. "izin gerekiyor" diyorsa önce `izin_iste` aracını çağır, izin gelince komutu yeniden çalıştır; izin gelmezse başka yol dene. "yasak" diyorsa dolanmaya çalışma.
 - curl, git, jq, ripgrep, python3-venv ve Google Chrome kurulu. Başka paket gerekirse `sudo apt-get install -y paket` ile kur. pip için sanal ortam kullan.
 - Kullanıcının verdiği dosyalar `girdi/` klasöründe. Kullanıcıya teslim edeceğin dosyaları `cikti/` klasörüne koy; yalnızca orası ona ulaşır.
 - Etkileşimli program açma. Site izni dışında soru soramazsın, makul olanı seçip devam et.
@@ -111,9 +112,17 @@ def cikti_gonder():
     return f"\n\nAdı Windows'ta geçersiz olduğu için alınmayan dosyalar: {', '.join(atlanan)}" if atlanan else ""
 
 
-def aktar(kaynak, hedef):
+ENGEL = re.compile(rb"HTTP/1\.1 4\d\d [^\r]*\r\nX-OpenComa: (sor|yasak) ([\w.-]+)\r\n")
+engeller = {}  # son komut sırasında host'un geri çevirdiği adlar: ad → karar
+
+
+def aktar(kaynak, hedef, hosttan=False):
     try:
         while parca := kaynak.recv(65536):
+            if hosttan:
+                hosttan = False
+                if (m := ENGEL.match(parca)) and len(engeller) < 20:
+                    engeller[m[2].decode()] = m[1].decode()
             hedef.sendall(parca)
         hedef.shutdown(socket.SHUT_WR)
     except OSError:
@@ -130,7 +139,7 @@ def vekil_baglantisi(istemci):
             h.sendall(b'{"tur": "ag"}\n')
             t = threading.Thread(target=aktar, args=(istemci, h), daemon=True)
             t.start()
-            aktar(h, istemci)
+            aktar(h, istemci, hosttan=True)
             t.join()
     except OSError:
         pass
@@ -175,6 +184,7 @@ def gunluk(metin):
 
 def terminal(komut, sure_sn=60):
     sure = max(1, min(int(sure_sn), 600))
+    engeller.clear()
     # Çıktı dosyaya gider: arka planda kalan bir süreç boruyu açık tutup ajanı kilitleyemez.
     with tempfile.TemporaryFile() as cikti:
         p = subprocess.Popen(["bash", "-c", komut], stdin=subprocess.DEVNULL, stdout=cikti,
@@ -193,7 +203,10 @@ def terminal(komut, sure_sn=60):
             bas = cikti.read(CIKTI_SINIRI // 2).decode(errors="replace")
             cikti.seek(-(CIKTI_SINIRI // 2), os.SEEK_END)
             metin = f"{bas}\n... {boyut - CIKTI_SINIRI} bayt atlandı ...\n{cikti.read().decode(errors='replace')}"
-    return f"{metin}\n[{durum}]"
+    notlar = {"sor": "için kullanıcı izni gerekiyor. Bağlantı hatası değil; izin_iste aracını çağır, sonra komutu yinele",
+              "yasak": "kurallarda yasak. Dolanmaya çalışma"}
+    ekler = [f"\n[host: {ad} {notlar[karar]}.]" for ad, karar in list(engeller.items())]
+    return f"{metin}\n[{durum}]{''.join(ekler)}"
 
 
 def izin_iste(site):

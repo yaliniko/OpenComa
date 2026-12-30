@@ -104,14 +104,16 @@ fn baslik_oku(okuyucu: &mut impl BufRead) -> io::Result<String> {
     String::from_utf8(baslik).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "HTTP başlığı metin değil"))
 }
 
-fn reddet(mut vm: &TcpStream, durum: &str, neden: &str) -> io::Result<()> {
-    write!(vm, "HTTP/1.1 {durum}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{neden}", neden.len())?;
+/// `bilgi`, ajan.py'nin komut sonucuna eklediği "karar ad" satırıdır: `curl -s` gibi araçlar durumu gizleyebilir.
+fn reddet(mut vm: &TcpStream, durum: &str, bilgi: &str, neden: &str) -> io::Result<()> {
+    let cevap = format!("HTTP/1.1 {durum}\r\nX-OpenComa: {bilgi}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{neden}", neden.len());
+    vm.write_all(cevap.as_bytes())?; // tek parça: ajan ilk okumada başlığı görür
     vm.shutdown(Shutdown::Write)
 }
 
 pub fn isle(mut okuyucu: BufReader<&TcpStream>, vm: &TcpStream, denetim: &Denetim, gunluk: &Gunluk) -> io::Result<()> {
     let Some(istek) = coz_istek(&baslik_oku(&mut okuyucu)?) else {
-        return reddet(vm, "400 Bad Request", "Geçersiz vekil isteği");
+        return reddet(vm, "400 Bad Request", "hata", "Geçersiz vekil isteği");
     };
     let hedef = format!("{}:{}", istek.ad, istek.port);
     // Kural, ad çözülmeden önce sorulur: izinsiz ad DNS'e bile gitmez.
@@ -120,24 +122,25 @@ pub fn isle(mut okuyucu: BufReader<&TcpStream>, vm: &TcpStream, denetim: &Deneti
         Karar::Izin => {}
         Karar::Sor => {
             gunluk.ag(&format!("sor   {hedef} [{kural}]"));
-            return reddet(vm, "428 Precondition Required", &format!("İzin gerekiyor: izin_iste aracıyla {} için izin iste", istek.ad));
+            return reddet(vm, "428 Precondition Required", &format!("sor {}", istek.ad), &format!("İzin gerekiyor: izin_iste aracıyla {} için izin iste", istek.ad));
         }
         Karar::Yasak => {
             gunluk.ag(&format!("engel {hedef} (yasak site) [{kural}]"));
-            return reddet(vm, "403 Forbidden", "Host engelledi: yasak site");
+            return reddet(vm, "403 Forbidden", &format!("yasak {}", istek.ad), "Host engelledi: yasak site");
         }
     }
     let adresler = match coz(&istek.ad, istek.port) {
         Ok(a) => a,
         Err(neden) => {
             gunluk.ag(&format!("engel {hedef} ({neden})"));
-            return reddet(vm, "403 Forbidden", &format!("Host engelledi: {neden}"));
+            let bilgi = if matches!(neden, "ad çözülemedi" | "IPv4 adresi yok") { "hata" } else { "yasak" };
+            return reddet(vm, "403 Forbidden", &format!("{bilgi} {}", istek.ad), &format!("Host engelledi: {neden}"));
         }
     };
     // Ad yeniden çözülmez: denetlenen IP'nin kendisine bağlanılır.
     let Some(sunucu) = adresler.iter().find_map(|a| TcpStream::connect_timeout(a, Duration::from_secs(10)).ok()) else {
         gunluk.ag(&format!("hata  {hedef} (bağlanılamadı)"));
-        return reddet(vm, "502 Bad Gateway", "Sunucuya bağlanılamadı");
+        return reddet(vm, "502 Bad Gateway", "hata", "Sunucuya bağlanılamadı");
     };
     gunluk.ag(&format!("izin  {hedef} [{kural}]"));
     match &istek.baslik {
