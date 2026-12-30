@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.parse
 
 PORT = 5001
 VEKIL_PORT = 3128
@@ -21,9 +22,10 @@ CIKTI_SINIRI = 12000
 TALIMAT = """Sen kullanıcının bilgisayarındaki yalıtılmış bir Debian 13 (XFCE masaüstü) sanal makinesinde çalışan bir ajansın.
 - Görevi `terminal` aracıyla yap. Parolasız sudo kullanabilirsin.
 - İnternet yalnızca HTTP vekilinden açık (http_proxy ayarlı). apt, pip, curl ve git https çalışır; ping, ssh ve ev ağı çalışmaz.
+- Vekil 403 verirse o adres yasaktır, dolanmaya çalışma. 428 verirse o site için izin gerekir: `izin_iste` aracını çağır, izin gelince komutu yeniden çalıştır. İzin gelmezse başka yol dene.
 - curl, git, jq, ripgrep, python3-venv ve Google Chrome kurulu. Başka paket gerekirse `sudo apt-get install -y paket` ile kur. pip için sanal ortam kullan.
 - Kullanıcının verdiği dosyalar `girdi/` klasöründe. Kullanıcıya teslim edeceğin dosyaları `cikti/` klasörüne koy; yalnızca orası ona ulaşır.
-- Etkileşimli program açma. Soru soramazsın, makul olanı seçip devam et.
+- Etkileşimli program açma. Site izni dışında soru soramazsın, makul olanı seçip devam et.
 - Bitirmeden önce sonucu bir komutla doğrula.
 - İş bitince ya da yapılamayacağı kesinleşince `bitir` aracını çağır. Doğrulamadığın bir işe başarılı deme."""
 
@@ -35,10 +37,16 @@ ARACLAR = [
             "komut": {"type": "string"},
             "sure_sn": {"type": "integer", "description": "Zaman aşımı, varsayılan 60, en fazla 600"}}}}},
     {"type": "function", "function": {
+        "name": "izin_iste",
+        "description": "Vekilin 428 verdiği site için kullanıcıdan izin ister. Cevap dakikalar sürebilir.",
+        "parameters": {"type": "object", "required": ["site"], "properties": {
+            "site": {"type": "string", "description": "Yalnızca alan adı, örnek: api.site.com"}}}}},
+    {"type": "function", "function": {
         "name": "bitir",
         "description": "Görevi sonlandırır.",
         "parameters": {"type": "object", "required": ["basarili", "sonuc"], "properties": {
             "basarili": {"type": "boolean"},
+            "izin_gerekli": {"type": "boolean", "description": "Kullanıcı izin sorusuna cevap vermediği için iş yarım kaldıysa true"},
             "sonuc": {"type": "string", "description": "Kullanıcıya gösterilecek kısa sonuç"}}}}},
 ]
 
@@ -188,6 +196,12 @@ def terminal(komut, sure_sn=60):
     return f"{metin}\n[{durum}]"
 
 
+def izin_iste(site):
+    # Model bazen adresin tamamını verir.
+    ad = urllib.parse.urlsplit(site if "//" in site else "//" + site).hostname
+    return host({"tur": "izin", "site": ad or site})
+
+
 def calis(gorev):
     """(kod, sonuç) döndürür."""
     mesajlar = [{"role": "system", "content": TALIMAT}, {"role": "user", "content": gorev}]
@@ -217,12 +231,16 @@ def calis(gorev):
             try:
                 arg = json.loads(cagri["function"]["arguments"] or "{}")
                 if ad == "bitir":
-                    return (0 if arg["basarili"] is True else 5), str(arg["sonuc"])
-                if ad != "terminal":
+                    kod = 0 if arg["basarili"] is True else 6 if arg.get("izin_gerekli") is True else 5
+                    return kod, str(arg["sonuc"])
+                if ad == "terminal":
+                    gunluk("$ " + arg["komut"])
+                    sonuc = terminal(**arg)
+                    gunluk(sonuc[-1500:])
+                elif ad == "izin_iste":
+                    sonuc = json.dumps(izin_iste(**arg), ensure_ascii=False)
+                else:
                     raise ValueError(f"bilinmeyen araç: {ad}")
-                gunluk("$ " + arg["komut"])
-                sonuc = terminal(**arg)
-                gunluk(sonuc[-1500:])
             except (ValueError, TypeError, KeyError) as e:
                 sonuc = f"Hatalı araç çağrısı: {e!r}"
                 gunluk(sonuc)

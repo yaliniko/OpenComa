@@ -4,6 +4,5 @@
   "giris_usd_1m": 0.15,
   "cikis_usd_1m": 0.47,
   "cevap_token": 8192,
-  "istek_dk": 40,
-  "limitler": { "sure_dk": 30, "adim": 60, "harcama_usd": 0.5, "cikti_mb": 1024 }
+  "istek_dk": 40
 }

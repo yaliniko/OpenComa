@@ -1,11 +1,14 @@
 //! Bir görevi yürütür: ajana görevi verir, model ve internet isteklerini denetler, dosyaları taşır.
-//! Kullanım: servis <vm-guid> <ayar.json> <anahtar.txt> <ajan.py> <görev klasörü>
+//! Kullanım: servis <vm-guid> <ayar.json> <kurallar.json> <anahtar.txt> <ajan.py> <görev klasörü>
+//! Yalnızca kural dosyasını denetler: servis <kurallar.json>
 mod ag;
 mod anahtar;
 mod dosya;
 mod gunluk;
 mod hv;
+mod kural;
 mod model;
+mod onay;
 
 use gunluk::{Gunluk, kisalt, temizle};
 use serde_json::{Value, json};
@@ -27,6 +30,7 @@ struct Gorev {
     cikti_bayt: u64,
     model: Mutex<model::Model>,
     gunluk: Gunluk,
+    denetim: onay::Denetim,
     bitti: Sender<(i32, String)>,
 }
 
@@ -42,7 +46,7 @@ impl Gorev {
         let mesaj: Value = serde_json::from_slice(&satir)?;
         let mut cikis = vm;
         let cevap = match mesaj["tur"].as_str().unwrap_or_default() {
-            "ag" => return ag::isle(okuyucu, vm, &self.gunluk),
+            "ag" => return ag::isle(okuyucu, vm, &self.denetim, &self.gunluk),
             "girdi" => return dosya::gonder(&self.klasor.join("girdi"), vm),
             "gorev_al" => json!({"gorev": self.metin, "ajan": self.ajan}),
             "gunluk" => {
@@ -50,12 +54,14 @@ impl Gorev {
                 json!({"alindi": true})
             }
             "model" => self.model.lock().unwrap().cagir(&mesaj, &self.gunluk),
+            "izin" => self.denetim.iste(mesaj["site"].as_str().unwrap_or_default(), &self.gunluk),
             "cikti" => {
                 let atlanan = dosya::al(&self.klasor.join("cikti"), &mesaj["dosyalar"], &mut okuyucu, self.cikti_bayt)?;
                 json!({"alindi": true, "atlanan": atlanan})
             }
             "bitti" => {
                 let kod = mesaj["kod"].as_i64().filter(|k| [0, 5, 6, 8].contains(k)).ok_or_else(|| gecersiz("geçersiz kod"))?;
+                let kod = if kod == 6 && !self.denetim.cevapsiz.load(Ordering::SeqCst) { 5 } else { kod };
                 writeln!(cikis, "{}", json!({"alindi": true}))?;
                 let _ = self.bitti.send((kod as i32, temizle(mesaj["sonuc"].as_str().unwrap_or_default())));
                 return Ok(());
@@ -68,12 +74,18 @@ impl Gorev {
 
 fn calistir() -> Result<i32, String> {
     let arg: Vec<String> = std::env::args().skip(1).collect();
-    let [vm, ayar, anahtar, ajan, klasor] = arg.as_slice() else {
-        return Err("Kullanım: servis <vm-guid> <ayar.json> <anahtar.txt> <ajan.py> <görev klasörü>".into());
-    };
     let oku = |yol: &str| std::fs::read_to_string(yol).map(|m| m.trim_start_matches('\u{feff}').to_string()).map_err(|e| format!("{yol}: {e}"));
+    let kurallari_oku = |yol: &str| kural::Kurallar::coz(&oku(yol)?).map_err(|e| format!("{yol} geçersiz: {e}"));
+    if let [kurallar] = arg.as_slice() {
+        kurallari_oku(kurallar)?;
+        return Ok(0);
+    }
+    let [vm, ayar, kural_yolu, anahtar, ajan, klasor] = arg.as_slice() else {
+        return Err("Kullanım: servis <vm-guid> <ayar.json> <kurallar.json> <anahtar.txt> <ajan.py> <görev klasörü>".into());
+    };
     let vm = hv::guid(vm).ok_or("VM kimliği geçersiz")?;
-    let ayar = model::Ayar::coz(&serde_json::from_str(&oku(ayar)?).map_err(|e| format!("ayar.json: {e}"))?)?;
+    let kurallar = kurallari_oku(kural_yolu)?;
+    let ayar = model::Ayar::coz(&serde_json::from_str(&oku(ayar)?).map_err(|e| format!("ayar.json: {e}"))?, &kurallar.limitler)?;
     let klasor = PathBuf::from(klasor);
     let (sure, cikti_bayt) = (ayar.sure, ayar.cikti_bayt);
     let anahtar = anahtar::oku(anahtar).map_err(|e| e.to_string())?;
@@ -83,6 +95,7 @@ fn calistir() -> Result<i32, String> {
         ajan: oku(ajan)?,
         gunluk: Gunluk::ac(&klasor).map_err(|e| e.to_string())?,
         model: Mutex::new(model::Model::yeni(ayar, anahtar)),
+        denetim: onay::Denetim::yeni(kural_yolu.into(), kurallar, onay::klavye()),
         klasor: klasor.clone(),
         cikti_bayt,
         bitti,

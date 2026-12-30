@@ -14,6 +14,6 @@ New-Item -ItemType Directory -Force "$klasor\girdi", "$klasor\cikti" | Out-Null
 foreach ($d in $Dosya) { Copy-Item -Recurse -Path $d -Destination "$klasor\girdi" }
 Set-Content -Encoding UTF8 "$klasor\gorev.txt" $Gorev
 
-$kod = Invoke-Gorev $klasor (Join-Path $PSScriptRoot 'ajan\ajan.py') (Join-Path $PSScriptRoot 'servis\ayar.json')
+$kod = Invoke-Gorev $klasor (Join-Path $PSScriptRoot 'ajan\ajan.py') $KuralYolu
 Write-Host "Kayıt: $klasor"
 exit $kod

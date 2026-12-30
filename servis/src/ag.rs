@@ -1,6 +1,8 @@
 //! VM'in internete tek çıkışı: HTTP vekili (CONNECT ve düz http://).
 //! Ev ağı ve host engeli kodda sabittir ve alan adına değil, bağlanılan IP'ye bakar.
 use crate::gunluk::Gunluk;
+use crate::kural::Karar;
+use crate::onay::Denetim;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::time::Duration;
@@ -46,13 +48,19 @@ fn coz(ad: &str, port: u16) -> Result<Vec<SocketAddr>, &'static str> {
     Ok(adresler)
 }
 
+/// Alan adını denetler ve karşılaştırılabilir hâle getirir. Sondaki nokta aynı adın başka yazımıdır.
+pub fn ad_duzelt(ad: &str) -> Option<String> {
+    let ad = ad.strip_suffix('.').unwrap_or(ad);
+    let gecerli = ad.len() <= 253 && ad.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')));
+    gecerli.then(|| ad.to_ascii_lowercase())
+}
+
 fn ad_ve_port(hedef: &str, varsayilan: Option<u16>) -> Option<(String, u16)> {
     let (ad, port) = match hedef.rsplit_once(':') {
         Some((ad, port)) => (ad, port.parse().ok()?),
         None => (hedef, varsayilan?),
     };
-    let gecerli = !ad.is_empty() && ad.len() <= 253 && ad.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
-    gecerli.then(|| (ad.to_ascii_lowercase(), port))
+    Some((ad_duzelt(ad)?, port))
 }
 
 struct Istek {
@@ -101,11 +109,24 @@ fn reddet(mut vm: &TcpStream, durum: &str, neden: &str) -> io::Result<()> {
     vm.shutdown(Shutdown::Write)
 }
 
-pub fn isle(mut okuyucu: BufReader<&TcpStream>, vm: &TcpStream, gunluk: &Gunluk) -> io::Result<()> {
+pub fn isle(mut okuyucu: BufReader<&TcpStream>, vm: &TcpStream, denetim: &Denetim, gunluk: &Gunluk) -> io::Result<()> {
     let Some(istek) = coz_istek(&baslik_oku(&mut okuyucu)?) else {
         return reddet(vm, "400 Bad Request", "Geçersiz vekil isteği");
     };
     let hedef = format!("{}:{}", istek.ad, istek.port);
+    // Kural, ad çözülmeden önce sorulur: izinsiz ad DNS'e bile gitmez.
+    let (karar, kural) = denetim.karar(&istek.ad);
+    match karar {
+        Karar::Izin => {}
+        Karar::Sor => {
+            gunluk.ag(&format!("sor   {hedef} [{kural}]"));
+            return reddet(vm, "428 Precondition Required", &format!("İzin gerekiyor: izin_iste aracıyla {} için izin iste", istek.ad));
+        }
+        Karar::Yasak => {
+            gunluk.ag(&format!("engel {hedef} (yasak site) [{kural}]"));
+            return reddet(vm, "403 Forbidden", "Host engelledi: yasak site");
+        }
+    }
     let adresler = match coz(&istek.ad, istek.port) {
         Ok(a) => a,
         Err(neden) => {
@@ -118,7 +139,7 @@ pub fn isle(mut okuyucu: BufReader<&TcpStream>, vm: &TcpStream, gunluk: &Gunluk)
         gunluk.ag(&format!("hata  {hedef} (bağlanılamadı)"));
         return reddet(vm, "502 Bad Gateway", "Sunucuya bağlanılamadı");
     };
-    gunluk.ag(&format!("izin  {hedef}"));
+    gunluk.ag(&format!("izin  {hedef} [{kural}]"));
     match &istek.baslik {
         Some(b) => (&sunucu).write_all(b.as_bytes())?,
         None => (&*vm).write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?,
@@ -163,9 +184,10 @@ mod testler {
     fn istek_cozme() {
         let i = coz_istek("CONNECT PyPI.org:443 HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
         assert_eq!((i.ad.as_str(), i.port, i.baslik), ("pypi.org", 443, None));
+        assert_eq!(coz_istek("CONNECT Kotu.com.:443 HTTP/1.1\r\n\r\n").unwrap().ad, "kotu.com");
         let i = coz_istek("GET http://deb.debian.org/a?b HTTP/1.1\r\nHost: baska.com\r\nProxy-Connection: keep-alive\r\nRange: bytes=1-\r\n\r\n").unwrap();
         assert_eq!(i.baslik.unwrap(), "GET /a?b HTTP/1.1\r\nHost: deb.debian.org\r\nConnection: close\r\nRange: bytes=1-\r\n\r\n");
-        for kotu in ["GET /a HTTP/1.1\r\n\r\n", "CONNECT [::1]:443 HTTP/1.1\r\n\r\n", "CONNECT a.com HTTP/1.1\r\n\r\n", "GET http://k@a.com/ HTTP/1.1\r\n\r\n", "GET ftp://a.com/ HTTP/1.1\r\n\r\n", "\r\n\r\n"] {
+        for kotu in ["GET /a HTTP/1.1\r\n\r\n", "CONNECT [::1]:443 HTTP/1.1\r\n\r\n", "CONNECT a.com HTTP/1.1\r\n\r\n", "GET http://k@a.com/ HTTP/1.1\r\n\r\n", "CONNECT a..com:443 HTTP/1.1\r\n\r\n", "GET ftp://a.com/ HTTP/1.1\r\n\r\n", "\r\n\r\n"] {
             assert!(coz_istek(kotu).is_none(), "{kotu}");
         }
     }

@@ -12,7 +12,8 @@ ajan.py (VM) --hvsocket--> servis (host) --> model API
 | --- | --- |
 | `calistir.ps1` | Bir görevi çalıştırır (yönetici) |
 | `servis/` | Rust servisi: model çağrısı, limitler, internet geçidi, dosya aktarımı |
-| `servis/ayar.json` | Model, fiyat ve limitler |
+| `servis/ayar.json` | Model ve fiyatı |
+| `kurallar.json` | İnternet kuralları, limitler, izin süresi |
 | `ajan/ajan.py` | VM'deki ajan; her görevde host'tan gider |
 | `gorevler/<no>/` | Görev metni, `girdi/`, `cikti/`, `gunluk.txt`, `ag.txt`, `sonuc.txt` |
 | `vm/kur.ps1` | Debian 13, XFCE ve Chrome kurulu `opencoma` VM’ini kurar (yönetici) |
@@ -33,9 +34,36 @@ VM’de parola yoktur: otomatik giriş ve parolasız `sudo` açıktır.
 
 ## İnternet kuralları
 
+Kodda sabit olanlar değiştirilemez:
+
 - Yalnızca 80 ve 443 portları, yalnızca IPv4.
-- Ev ağı, `localhost` ve host'un kendi adresi kodda sabit olarak engellidir. Karar, adın çözüldüğü IP'ye göre verilir ve o IP'ye bağlanılır.
-- Her karar `ag.txt` dosyasına yazılır.
+- Ev ağı, `localhost` ve host'un kendi adresi engellidir. Karar, adın çözüldüğü IP'ye göre verilir ve o IP'ye bağlanılır.
+
+Gerisi `kurallar.json` dosyasındadır. Her kuralın kararı `izin`, `sor` veya `yasak` olur. Birden çok kural uyarsa yasak > sor > izin; hiçbiri uymazsa `varsayilan` geçerlidir.
+
+| `kosul` | Kapsadığı |
+| --- | --- |
+| yok | Her site |
+| `"alan_adi": ["site.com"]` | `site.com` ve alt alan adları |
+| `"tam_alan_adi": ["site.com"]` | Yalnızca `site.com` |
+| `"paket": ["apt", "pip", "npm"]` | O paket yöneticisinin depoları |
+
+- **Sıkı mod:** `internet` kuralını sil. İzin vermediğin her site sorulur.
+- **Sorma:** Ajan izin isteyince soru, `calistir.ps1` penceresinde çıkar. Cevap `onay.sure_dk` içinde gelmezse istek reddedilir; iş onsuz bitemiyorsa görev kod 6 ile biter. Beklerken görev süresi işlemeye devam eder.
+- **Bozuk dosya:** Tanınmayan bir alan veya değer varsa görev başlamaz.
+- Her karar, onu veren kuralın kimliğiyle `ag.txt` dosyasına yazılır.
+
+Site yasağı ada bakar: genel `izin` açıkken ajan aynı içeriğe başka bir adresten ulaşabilir. Kesin sınır istiyorsan sıkı modu kullan.
+
+## Çıkış kodları
+
+| Kod | Anlamı |
+| --- | --- |
+| 0 | Bitti |
+| 5 | Başarısız |
+| 6 | İzin sorusuna cevap gelmedi |
+| 7 | Süre, adım veya harcama limiti doldu |
+| 8 | VM veya ajan çöktü |
 
 ## Sınırlar
 

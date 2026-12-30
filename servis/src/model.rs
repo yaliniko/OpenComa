@@ -19,10 +19,9 @@ pub struct Ayar {
 }
 
 impl Ayar {
-    pub fn coz(v: &Value) -> Result<Self, String> {
+    pub fn coz(v: &Value, l: &Value) -> Result<Self, String> {
         let metin = |ad: &str| v[ad].as_str().ok_or(format!("ayar.json: '{ad}' eksik"));
-        let sayi = |v: &Value, ad: &str| v[ad].as_f64().filter(|s| *s >= 0.0).ok_or(format!("ayar.json: '{ad}' eksik veya geçersiz"));
-        let l = &v["limitler"];
+        let sayi = |v: &Value, ad: &str| v[ad].as_f64().filter(|s| *s >= 0.0).ok_or(format!("'{ad}' ayarı eksik veya geçersiz"));
         let url = format!("{}/chat/completions", metin("adres")?.trim_end_matches('/'));
         // Düz http yalnızca bu bilgisayardaki test sunucusu için.
         if !url.starts_with("https://") && !url.starts_with("http://localhost:") {

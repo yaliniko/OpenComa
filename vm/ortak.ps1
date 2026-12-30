@@ -5,6 +5,7 @@ $VmAdi = 'opencoma'
 $Calisma = Join-Path $PSScriptRoot 'calisma'
 $AnahtarYolu = Join-Path $Kok 'gizli\anahtar.txt'
 $Servis = Join-Path $Kok 'servis\target\release\servis.exe'
+$KuralYolu = Join-Path $Kok 'kurallar.json'
 
 function Assert-Yonetici {
     $kimlik = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -26,7 +27,9 @@ function Register-Servis {
 }
 
 # VM'i açar, servisi görev bitene kadar çalıştırır, VM'i kapatır. Servisin çıkış kodunu döndürür.
-function Invoke-Gorev([string]$Klasor, [string]$Ajan, [string]$Ayar) {
+function Invoke-Gorev([string]$Klasor, [string]$Ajan, [string]$Kurallar) {
+    & $Servis $Kurallar | Out-Host
+    if ($LASTEXITCODE) { throw 'Kural dosyası geçersiz, görev başlatılmadı.' }
     $vm = Get-VM -Name $VmAdi
     if (Get-VMNetworkAdapter -VM $vm) { throw 'VM ağ kartı içeriyor, durduruldu.' }
     if ($vm.State -ne 'Off') { throw "'$VmAdi' zaten açık. Başka bir görev sürüyor olabilir." }
@@ -35,7 +38,7 @@ function Invoke-Gorev([string]$Klasor, [string]$Ajan, [string]$Ayar) {
     $kod = 8
     Start-VM -VM $vm
     try {
-        & $Servis $vm.Id $Ayar $AnahtarYolu $Ajan $Klasor | Out-Host
+        & $Servis $vm.Id (Join-Path $Kok 'servis\ayar.json') $Kurallar $AnahtarYolu $Ajan $Klasor | Out-Host
         $kod = $LASTEXITCODE
     } finally {
         Stop-VM -VM $vm -Force
