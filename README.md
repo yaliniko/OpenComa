@@ -1,5 +1,12 @@
 # OpenComa
 
+```text
+ ▄▄▄▄▄▄▄  z
+ █ -_- █ z
+ ▀▀▀▀▀▀▀
+   ▀▀▀
+```
+
 Kullanıcının bilgisayarında, ağ kartı olmayan bir Hyper-V VM'inde çalışan ajan. VM'in dış dünyayla tek bağlantısı host'taki Rust servisidir.
 
 ```text
@@ -8,8 +15,35 @@ ajan.py (VM) --hvsocket--> servis (host) --> model API
                                         --> gorevler/<no>/ girdi, cikti
 ```
 
+## Kullanım
+
+`opencoma.cmd` dosyasına çift tıkla. Yönetici izni ister, sonra her şey tek ekrandan yapılır: görev ve dosya verme, canlı kayıt, izin soruları, sonuçlar, geçmiş, ayarlar.
+
+Python 3.12 veya yenisi gerekir ([python.org](https://www.python.org/downloads/)). İlk açılışta paketler `ekran/.venv` içine kurulur (internet ister); sonraki açılışlar internetsizdir.
+
+| Tuş | İşi |
+| --- | --- |
+| F5 | Görevi başlat |
+| F2 | Ayarlar |
+| Tab, Enter | Düğme seç ve bas |
+| 0 | İzin sorusunu reddet |
+| Ctrl+X | Süren görevi iptal et |
+| Ctrl+Q | Çık (süren görev iptal edilir) |
+
+İzin sorusunda hiçbir düğme seçili gelmez: izin vermek için önce Tab ile seçmek veya tıklamak gerekir.
+
+Komutla çalıştırmak da olur (yönetici PowerShell):
+
+```powershell
+.\calistir.ps1 -Gorev "Bu tabloyu özetle" -Dosya C:\veri.csv
+```
+
+## Dosyalar
+
 | Yol | İçerik |
 | --- | --- |
+| `opencoma.cmd` | Arayüzü açar (yönetici izni ister) |
+| `ekran/` | Arayüz (Python, Textual). Test: `ekran` klasöründe, paketler kuruluyken `python -m unittest test_ekran` |
 | `calistir.ps1` | Bir görevi çalıştırır (yönetici) |
 | `servis/` | Rust servisi: model çağrısı, limitler, internet geçidi, dosya aktarımı |
 | `servis/ayar.json` | Model ve fiyatı |
@@ -49,7 +83,7 @@ Gerisi `kurallar.json` dosyasındadır. Her kuralın kararı `izin`, `sor` veya 
 | `"paket": ["apt", "pip", "npm"]` | O paket yöneticisinin depoları |
 
 - **Sıkı mod:** `internet` kuralını sil. İzin vermediğin her site sorulur.
-- **Sorma:** Ajan izin isteyince soru, `calistir.ps1` penceresinde çıkar. Cevap `onay.sure_dk` içinde gelmezse istek reddedilir; iş onsuz bitemiyorsa görev kod 6 ile biter. Beklerken görev süresi işlemeye devam eder.
+- **Sorma:** Ajan izin isteyince soru arayüzde (komutla çalıştırdıysan `calistir.ps1` penceresinde) çıkar. Cevap `onay.sure_dk` içinde gelmezse istek reddedilir; iş onsuz bitemiyorsa görev kod 6 ile biter. Beklerken görev süresi işlemeye devam eder.
 - **Bozuk dosya:** Tanınmayan bir alan veya değer varsa görev başlamaz.
 - Her karar, onu veren kuralın kimliğiyle `ag.txt` dosyasına yazılır.
 
@@ -64,6 +98,7 @@ Site yasağı ada bakar: genel `izin` açıkken ajan aynı içeriğe başka bir 
 | 6 | İzin sorusuna cevap gelmedi |
 | 7 | Süre, adım veya harcama limiti doldu |
 | 8 | VM veya ajan çöktü |
+| 9 | Kullanıcı iptal etti |
 
 ## Sınırlar
 

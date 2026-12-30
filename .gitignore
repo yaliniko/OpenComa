@@ -10,3 +10,4 @@ anahtar.txt
 *.iso
 gizli/
 vm/calisma/
+.venv/

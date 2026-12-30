@@ -6,6 +6,15 @@ $Calisma = Join-Path $PSScriptRoot 'calisma'
 $AnahtarYolu = Join-Path $Kok 'gizli\anahtar.txt'
 $Servis = Join-Path $Kok 'servis\target\release\servis.exe'
 $KuralYolu = Join-Path $Kok 'kurallar.json'
+# OPENCOMA_JSON=1: çıktıyı ekran/ arayüzü okur. Hata metinleri de dahil her şey UTF-8 gider.
+$JsonModu = $env:OPENCOMA_JSON -eq '1'
+if ($JsonModu) { [Console]::OutputEncoding = [Text.Encoding]::UTF8 }
+
+# Out-Host uzun satırları bölebilir; JSON modunda her olay tek satır kalmalı. Çıkış kodu $LASTEXITCODE'da.
+function Invoke-Servis {
+    if ($JsonModu) { & $Servis @args | ForEach-Object { [Console]::Out.WriteLine($_) } }
+    else { & $Servis @args | Out-Host }
+}
 
 function Assert-Yonetici {
     $kimlik = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -28,7 +37,7 @@ function Register-Servis {
 
 # VM'i açar, servisi görev bitene kadar çalıştırır, VM'i kapatır. Servisin çıkış kodunu döndürür.
 function Invoke-Gorev([string]$Klasor, [string]$Ajan, [string]$Kurallar) {
-    & $Servis $Kurallar | Out-Host
+    Invoke-Servis $Kurallar
     if ($LASTEXITCODE) { throw 'Kural dosyası geçersiz, görev başlatılmadı.' }
     $vm = Get-VM -Name $VmAdi
     if (Get-VMNetworkAdapter -VM $vm) { throw 'VM ağ kartı içeriyor, durduruldu.' }
@@ -38,7 +47,7 @@ function Invoke-Gorev([string]$Klasor, [string]$Ajan, [string]$Kurallar) {
     $kod = 8
     Start-VM -VM $vm
     try {
-        & $Servis $vm.Id (Join-Path $Kok 'servis\ayar.json') $Kurallar $AnahtarYolu $Ajan $Klasor | Out-Host
+        Invoke-Servis $vm.Id (Join-Path $Kok 'servis\ayar.json') $Kurallar $AnahtarYolu $Ajan $Klasor
         $kod = $LASTEXITCODE
     } finally {
         Stop-VM -VM $vm -Force

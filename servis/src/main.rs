@@ -1,6 +1,7 @@
 //! Bir görevi yürütür: ajana görevi verir, model ve internet isteklerini denetler, dosyaları taşır.
 //! Kullanım: servis <vm-guid> <ayar.json> <kurallar.json> <anahtar.txt> <ajan.py> <görev klasörü>
 //! Yalnızca kural dosyasını denetler: servis <kurallar.json>
+//! OPENCOMA_JSON=1: çıktı ve sorular arayüz için JSON satırlarıdır (bkz. gunluk.rs, onay.rs).
 mod ag;
 mod anahtar;
 mod dosya;
@@ -10,7 +11,7 @@ mod kural;
 mod model;
 mod onay;
 
-use gunluk::{Gunluk, kisalt, temizle};
+use gunluk::{Gunluk, json_mu, kisalt, konsol, olay, son_olay, temizle};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -53,7 +54,12 @@ impl Gorev {
                 self.gunluk.yaz(&kisalt(mesaj["metin"].as_str().unwrap_or_default(), 2000));
                 json!({"alindi": true})
             }
-            "model" => self.model.lock().unwrap().cagir(&mesaj, &self.gunluk),
+            "model" => {
+                let mut model = self.model.lock().unwrap();
+                let cevap = model.cagir(&mesaj, &self.gunluk);
+                olay(json!({"olay": "durum", "adim": model.adim, "harcama": model.harcama}));
+                cevap
+            }
             "izin" => self.denetim.iste(mesaj["site"].as_str().unwrap_or_default(), &self.gunluk),
             "cikti" => {
                 let atlanan = dosya::al(&self.klasor.join("cikti"), &mesaj["dosyalar"], &mut okuyucu, self.cikti_bayt)?;
@@ -90,18 +96,21 @@ fn calistir() -> Result<i32, String> {
     let (sure, cikti_bayt) = (ayar.sure, ayar.cikti_bayt);
     let anahtar = anahtar::oku(anahtar).map_err(|e| e.to_string())?;
     let (bitti, bekle) = channel();
+    let mut denetim = onay::Denetim::yeni(kural_yolu.into(), kurallar, onay::klavye(json_mu().then(|| bitti.clone())));
+    denetim.json = json_mu();
     let gorev = Arc::new(Gorev {
         metin: oku(&klasor.join("gorev.txt").to_string_lossy())?,
         ajan: oku(ajan)?,
         gunluk: Gunluk::ac(&klasor).map_err(|e| e.to_string())?,
         model: Mutex::new(model::Model::yeni(ayar, anahtar)),
-        denetim: onay::Denetim::yeni(kural_yolu.into(), kurallar, onay::klavye()),
+        denetim,
         klasor: klasor.clone(),
         cikti_bayt,
         bitti,
     });
     let dinleyici = hv::Dinleyici::ac(vm, PORT).map_err(|e| format!("VM dinlenemedi: {e}"))?;
-    println!("Dinleniyor.");
+    olay(json!({"olay": "hazir"}));
+    konsol("Dinleniyor.");
 
     let paylasilan = gorev.clone();
     std::thread::spawn(move || {
@@ -138,19 +147,28 @@ fn calistir() -> Result<i32, String> {
         (7, "Süre limiti doldu.".into())
     });
     // Süre dolduğunda model çağrısı hâlâ sürüyor olabilir; kilidi bekleme.
-    let (kod, kullanim) = match gorev.model.try_lock() {
-        Ok(m) => (if m.limit_doldu { 7 } else { kod }, format!("adım: {} | harcama: ${:.4}", m.adim, m.harcama)),
-        Err(_) => (kod, "adım ve harcama bilinmiyor (çağrı sürüyordu)".into()),
+    let (kod, adim, harcama) = match gorev.model.try_lock() {
+        Ok(m) => (if m.limit_doldu && kod != 9 { 7 } else { kod }, Some(m.adim), Some(m.harcama)),
+        Err(_) => (kod, None, None),
+    };
+    let kullanim = match (adim, harcama) {
+        (Some(a), Some(h)) => format!("adım: {a} | harcama: ${h:.4}"),
+        _ => "adım ve harcama bilinmiyor (çağrı sürüyordu)".into(),
     };
     let ozet = format!("{sonuc}\n\nÇıkış kodu: {kod} | {kullanim}");
     std::fs::write(klasor.join("sonuc.txt"), &ozet).map_err(|e| e.to_string())?;
-    println!("\n--- Sonuç ---\n{ozet}");
+    konsol(format_args!("\n--- Sonuç ---\n{ozet}"));
+    son_olay(json!({"olay": "bitti", "kod": kod, "sonuc": sonuc, "adim": adim, "harcama": harcama}));
     Ok(kod)
 }
 
 fn main() {
     std::process::exit(calistir().unwrap_or_else(|e| {
-        eprintln!("HATA: {e}");
+        if json_mu() {
+            son_olay(json!({"olay": "hata", "metin": e}));
+        } else {
+            eprintln!("HATA: {e}");
+        }
         1
     }))
 }
