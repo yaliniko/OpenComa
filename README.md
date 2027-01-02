@@ -60,7 +60,6 @@ A single task can also be run without the UI (PowerShell, in the project folder;
 | `vm/control.ps1` | Starts and stops the VM (administrator, opened by `run.ps1`) |
 | `vm/install.ps1` | Installs or deletes the `opencoma` VM with Debian 13, XFCE and Chrome (administrator, opened by `setup.ps1`) |
 | `secrets/` | The API key, encrypted for your Windows user |
-| `deneme/02-ajan` | The first agent experiment (in Turkish); no longer used |
 
 ## Installation
 
