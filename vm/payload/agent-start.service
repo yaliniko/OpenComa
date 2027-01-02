@@ -1,0 +1,12 @@
+[Unit]
+Description=Get a task from the host and run the agent
+
+[Service]
+Type=exec
+User=agent
+# DISPLAY: windows opened by the agent should appear on the desktop
+Environment=LANG=C.UTF-8 DISPLAY=:0 XAUTHORITY=/home/agent/.Xauthority
+ExecStart=/usr/bin/python3 /opt/agent/start.py
+
+[Install]
+WantedBy=multi-user.target

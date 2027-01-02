@@ -7,101 +7,109 @@
    ▀▀▀
 ```
 
-Kullanıcının bilgisayarında, ağ kartı olmayan bir Hyper-V VM'inde çalışan ajan. VM'in dış dünyayla tek bağlantısı host'taki Rust servisidir.
+An agent that runs on the user's computer, in a Hyper-V VM without a network adapter. The VM's only connection to the outside world is the Rust service on the host.
 
 ```text
-ajan.py (VM) --hvsocket--> servis (host) --> model API
-                                        --> internet (ev ağı hariç)
-                                        --> gorevler/<no>/ girdi, cikti
+agent.py (VM) --hvsocket--> service (host) --> model API
+                                           --> internet (except the home network)
+                                           --> tasks/<id>/ input, output
 ```
 
-## Kullanım
+## Usage
 
-`opencoma.cmd` dosyasına çift tıkla. Yönetici izni ister, sonra sohbet düzeninde tek ekran açılır: görevi alttaki kutuya yaz, Enter'a bas; ajanın yaptıkları yukarıda akar. Her görev bağımsızdır, ajan öncekini hatırlamaz.
+Type `opencoma` in any terminal. It asks for administrator permission and opens in a new window; in an administrator terminal it opens in place. The UI is a single screen with a chat layout: write the task in the box at the bottom and press Enter; what the agent does flows above. Every task is independent, the agent does not remember the previous one.
 
-Python 3.12 veya yenisi gerekir ([python.org](https://www.python.org/downloads/)). İlk açılışta paketler `ekran/.venv` içine kurulur (internet ister); sonraki açılışlar internetsizdir.
+Python 3.12 or newer is required ([python.org](https://www.python.org/downloads/)). On the first start the packages are installed into `ui/.venv` (needs internet); later starts work offline.
 
-| Tuş | İşi |
+| Key | Action |
 | --- | --- |
-| Enter | Gönder |
-| Ctrl+J | Yeni satır |
-| `/` | Komut menüsü (`/dosya`, `/gecmis`, `/klasor`, `/ekran`, `/durum`, `/kurallar`, `/yardim`...) |
-| ↑ | Önceki görevi getir |
-| Ctrl+O | Uzun çıktıları aç veya kapat |
-| PageUp, PageDown | Kaydır |
-| Esc (iki kez) | Süren görevi iptal et |
-| Ctrl+Q | Çık (görev sürüyorsa iki kez; görev iptal edilir) |
+| Enter | Send |
+| Ctrl+J | New line |
+| `/` | Command menu (`/file`, `/history`, `/folder`, `/screen`, `/status`, `/rules`, `/help`...) |
+| ↑ | Bring back the previous task |
+| Ctrl+O | Expand or collapse long output |
+| PageUp, PageDown | Scroll |
+| Esc (twice) | Cancel the running task |
+| Ctrl+Q | Quit (twice if a task is running; the task is cancelled) |
 
-Dosya eklemek için yolunu kutuya yapıştırmak yeter. İzin sorusu, giriş kutusunun yerinde çıkar. Başta hiçbir seçenek seçili değildir: ok veya numarayla seçip Enter'a bas, Esc reddeder.
+To add a file, just paste its path into the box. Permission questions appear in place of the input box. No option is selected at first: pick one with the arrows or its number and press Enter; Esc denies.
 
-Komutla çalıştırmak da olur (yönetici PowerShell):
+A single task can also be run without the UI (administrator PowerShell, in the project folder):
 
 ```powershell
-.\calistir.ps1 -Gorev "Bu tabloyu özetle" -Dosya C:\veri.csv
+.\run.ps1 -Task "Summarize this table" -File C:\data.csv
 ```
 
-## Dosyalar
+## Files
 
-| Yol | İçerik |
+| Path | Contents |
 | --- | --- |
-| `opencoma.cmd` | Arayüzü açar (yönetici izni ister) |
-| `ekran/` | Arayüz (Python, Textual). Test: `ekran` klasöründe, paketler kuruluyken `python -m unittest test_ekran` |
-| `calistir.ps1` | Bir görevi çalıştırır (yönetici) |
-| `servis/` | Rust servisi: model çağrısı, limitler, internet geçidi, dosya aktarımı |
-| `servis/ayar.json` | Model ve fiyatı |
-| `kurallar.json` | İnternet kuralları, limitler, izin süresi |
-| `ajan/ajan.py` | VM'deki ajan; her görevde host'tan gider |
-| `gorevler/<no>/` | Görev metni, `girdi/`, `cikti/`, `gunluk.txt`, `ag.txt`, `sonuc.txt` |
-| `vm/kur.ps1` | Debian 13, XFCE ve Chrome kurulu `opencoma` VM’ini kurar (yönetici) |
-| `vm/kaldir.ps1` | VM’i ve diskini siler (yönetici) |
-| `anahtar.ps1` | API anahtarını şifreleyip `gizli/` klasörüne kaydeder |
-| `deneme/02-ajan` | İlk ajan denemesi; artık kullanılmıyor |
+| `cli/` | The `opencoma` command: opens the UI (asks for administrator permission) |
+| `ui/` | The UI (Python, Textual). Tests: in the `ui` folder, with the packages installed, `python -m unittest test_ui` |
+| `run.ps1` | Runs one task (administrator) |
+| `service/` | The Rust service: model calls, limits, internet gateway, file transfer |
+| `service/settings.json` | The model and its price |
+| `rules.json` | Internet rules, limits, approval timeout |
+| `agent/agent.py` | The agent in the VM; sent from the host for every task |
+| `tasks/<id>/` | `task.txt`, `input/`, `output/`, `log.txt`, `network.txt`, `result.txt` |
+| `vm/install.ps1` | Installs the `opencoma` VM with Debian 13, XFCE and Chrome (administrator) |
+| `vm/uninstall.ps1` | Deletes the VM and its disk (administrator) |
+| `save-key.ps1` | Encrypts the API key and saves it in the `secrets/` folder |
+| `deneme/02-ajan` | The first agent experiment (in Turkish); no longer used |
 
-## Kurulum
+## Installation
 
-1. [Debian 13.8 netinst ISO](https://cdimage.debian.org/cdimage/archive/13.8.0/amd64/iso-cd/) dosyasını proje klasörüne koy.
-2. `servis` klasöründe `cargo build --release` çalıştır.
-3. `anahtar.ps1` ile API anahtarını kaydet.
-4. Yönetici PowerShell’de `vm/kur.ps1` çalıştır.
+1. Put the [Debian 13.8 netinst ISO](https://cdimage.debian.org/cdimage/archive/13.8.0/amd64/iso-cd/) in the project folder.
+2. Run `cargo build --release` in the `service` folder.
+3. Save the API key with `save-key.ps1`.
+4. Run `vm/install.ps1` in an administrator PowerShell.
+5. Run `cargo install --path cli` in the project folder to install the `opencoma` command. Run it again if you move the folder.
 
-Kurulum üç aşamadır: internetsiz Debian, host üzerinden XFCE ve Chrome, sonra deneme. Model kullanılmaz. İkinci veya üçüncü aşama yarıda kalırsa aynı komut kaldığı aşamadan sürer. VM: 4 çekirdek, 6 GB RAM, en fazla 40 GB disk. Canlı izlemek için `vmconnect localhost opencoma`.
+The installation has three stages: Debian without internet, XFCE and Chrome through the host, then a check. The model is not used. If the second or third stage is interrupted, the same command continues from that stage. VM: 4 cores, 6 GB RAM, at most 40 GB of disk, US keyboard layout, UTC. To watch it live: `vmconnect localhost opencoma`.
 
-VM’de parola yoktur: otomatik giriş ve parolasız `sudo` açıktır.
+There is no password in the VM: automatic login and passwordless `sudo` are on.
 
-## İnternet kuralları
+A VM installed by the older Turkish version does not work with this one. Run `vm/uninstall.ps1`, then `vm/install.ps1`.
 
-Kodda sabit olanlar değiştirilemez:
+## Internet rules
 
-- Yalnızca 80 ve 443 portları, yalnızca IPv4.
-- Ev ağı, `localhost` ve host'un kendi adresi engellidir. Karar, adın çözüldüğü IP'ye göre verilir ve o IP'ye bağlanılır.
+These are fixed in code and cannot be changed:
 
-Gerisi `kurallar.json` dosyasındadır. Her kuralın kararı `izin`, `sor` veya `yasak` olur. Birden çok kural uyarsa yasak > sor > izin; hiçbiri uymazsa `varsayilan` geçerlidir.
+- Only ports 80 and 443, only IPv4.
+- The home network, `localhost` and the host's own address are blocked. The decision is based on the IP the name resolves to, and the connection goes to that same IP.
 
-| `kosul` | Kapsadığı |
+The rest is in `rules.json`. The decision of a rule is `allow`, `ask` or `deny`. When several rules match, deny > ask > allow; when none matches, `default` applies.
+
+| `when` | Covers |
 | --- | --- |
-| yok | Her site |
-| `"alan_adi": ["site.com"]` | `site.com` ve alt alan adları |
-| `"tam_alan_adi": ["site.com"]` | Yalnızca `site.com` |
-| `"paket": ["apt", "pip", "npm"]` | O paket yöneticisinin depoları |
+| absent | Every site |
+| `"domain": ["site.com"]` | `site.com` and its subdomains |
+| `"exact_domain": ["site.com"]` | Only `site.com` |
+| `"package": ["apt", "pip", "npm"]` | The repositories of that package manager |
 
-- **Sıkı mod:** `internet` kuralını sil. İzin vermediğin her site sorulur.
-- **Sorma:** Ajan izin isteyince soru arayüzde (komutla çalıştırdıysan `calistir.ps1` penceresinde) çıkar. Cevap `onay.sure_dk` içinde gelmezse istek reddedilir; iş onsuz bitemiyorsa görev kod 6 ile biter. Beklerken görev süresi işlemeye devam eder.
-- **Bozuk dosya:** Tanınmayan bir alan veya değer varsa görev başlamaz.
-- Her karar, onu veren kuralın kimliğiyle `ag.txt` dosyasına yazılır.
+- **Strict mode:** Delete the `internet` rule. Every site you have not allowed is asked.
+- **Asking:** When the agent requests permission, the question appears in the UI (or in the `run.ps1` window if you used the command line). Without an answer within `approval.timeout_min`, the request is denied; if the work cannot be done without it, the task ends with code 6. The task's time keeps running while it waits.
+- **Broken file:** If there is an unknown field or value, the task does not start.
+- Every decision is written to `network.txt` with the id of the rule that made it.
 
-Site yasağı ada bakar: genel `izin` açıkken ajan aynı içeriğe başka bir adresten ulaşabilir. Kesin sınır istiyorsan sıkı modu kullan.
+A site ban looks at the name: while there is a general `allow`, the agent may reach the same content at another address. Use strict mode if you want a firm boundary.
 
-## Çıkış kodları
+## Exit codes
 
-| Kod | Anlamı |
+| Code | Meaning |
 | --- | --- |
-| 0 | Bitti |
-| 5 | Başarısız |
-| 6 | İzin sorusuna cevap gelmedi |
-| 7 | Süre, adım veya harcama limiti doldu |
-| 8 | VM veya ajan çöktü |
-| 9 | Kullanıcı iptal etti |
+| 0 | Done |
+| 1 | Could not start |
+| 5 | Failed |
+| 6 | No answer to a permission question |
+| 7 | The time, step or cost limit was reached |
+| 8 | The VM or the agent crashed |
+| 9 | Cancelled by the user |
 
-## Sınırlar
+## Limits of the protection
 
-Bu proje bilgisayarınızı ve kişisel dosyalarınızı ajandan ayırır. Ajana verdiğiniz dosyaların veya VM'de açtığınız hesapların internete sızmayacağını garanti etmez.
+This project separates your computer and personal files from the agent. It does not guarantee that files you give to the agent, or accounts you open in the VM, will not leak to the internet.
+
+## License
+
+[Apache 2.0](LICENSE)

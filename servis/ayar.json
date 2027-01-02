@@ -1,8 +1,0 @@
-{
-  "adres": "https://integrate.api.nvidia.com/v1",
-  "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
-  "giris_usd_1m": 0.15,
-  "cikis_usd_1m": 0.47,
-  "cevap_token": 8192,
-  "istek_dk": 40
-}
