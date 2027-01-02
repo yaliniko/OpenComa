@@ -185,11 +185,12 @@ class IzinPaneli(Vertical, can_focus=True):
     kalmadan tuşlar sayılmaz: o sırada yazmakta olan kullanıcı yanlışlıkla izin veremez."""
 
     def __init__(self, no: int, site: str, her_zaman: bool, sure_sn: int):
-        super().__init__(id="izin")
+        super().__init__()  # kimliksiz: eskisi silinirken yenisi açılabilir
         self.no, self.site = no, temizle(site)
         self.bitis = time.monotonic() + sure_sn
         self.sessiz = time.monotonic() + 1
         self.secili: int | None = None
+        self.kalan = duz(kimlik="kalan")
         self.secenekler = [("bir_kez", "1", "Evet, yalnızca bir kez"), ("gorev", "2", "Evet, bu görev boyunca")]
         if her_zaman:
             self.secenekler.append(("her_zaman", "3", "Evet, her zaman (kurallara eklenir)"))
@@ -200,7 +201,7 @@ class IzinPaneli(Vertical, can_focus=True):
         yield duz(self.site, "site")
         for i, (_, tus, metin) in enumerate(self.secenekler):
             yield Secenek(i, f"{tus}. {metin}")
-        yield duz(kimlik="kalan")
+        yield self.kalan
 
     def on_mount(self):
         self.ciz()
@@ -209,7 +210,7 @@ class IzinPaneli(Vertical, can_focus=True):
         self.focus()
 
     def say(self):
-        self.query_one("#kalan", Static).update(
+        self.kalan.update(
             f"↑↓ veya numara: seç · Enter: onayla · {sure(max(0, self.bitis - time.monotonic()))} içinde cevap gelmezse reddedilir")
 
     def ciz(self):
@@ -285,8 +286,8 @@ class OpenComa(App):
     #alt { height: 1; margin: 0 2; color: $text-muted; }
     #alt_sol { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
     #alt_sag { width: auto; height: 1; }
-    #izin { height: auto; margin: 0 1; border: round $warning; padding: 0 1; }
-    #izin .baslik { text-style: bold; }
+    IzinPaneli { height: auto; margin: 0 1; border: round $warning; padding: 0 1; }
+    IzinPaneli .baslik { text-style: bold; }
     #site { color: $warning; text-style: bold; margin: 0 0 1 2; }
     .secenek:hover { background: $panel; }
     .secili { color: $warning; text-style: bold; }
@@ -551,6 +552,8 @@ class OpenComa(App):
         self.say()
 
     def say(self):
+        if not self.is_running:  # kapanırken parçalar sökülür, zamanlayıcı bir kez daha çalışabilir
+            return
         satir = self.query_one("#calisma", Static)
         satir.display = self.surec is not None
         if not self.surec:
@@ -562,7 +565,7 @@ class OpenComa(App):
                      f"${self.harcama:.4f}" + ("" if self.panel or self.iptal_ediliyor else " · Esc Esc: iptal"))
 
     def oku(self):
-        if not self.surec:
+        if not self.surec or not self.is_running:
             return
         gelen = []
         while len(gelen) < 5000:

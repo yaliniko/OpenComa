@@ -1,4 +1,5 @@
 """Arayüz testleri, sahte bir süreçle. Çalıştırma (ekran klasöründe): python -m unittest test_ekran"""
+import asyncio
 import json
 import queue
 import tempfile
@@ -46,6 +47,9 @@ class Ekran(unittest.IsolatedAsyncioTestCase):
         yama.start()
         self.addCleanup(yama.stop)
         self.app = opencoma.OpenComa(self.kok, Sahte)
+
+    async def asyncSetUp(self):
+        asyncio.get_running_loop().set_debug(False)  # unittest açar; Textual'ı çok yavaşlatır
 
     async def baslat(self, pilot, gorev="deneme"):
         self.app.istem.yaz(gorev)
@@ -109,6 +113,18 @@ class Ekran(unittest.IsolatedAsyncioTestCase):
             await self.bekle(pilot)
             self.assertIsNone(self.app.panel)
             self.assertEqual(s.gonderilen, [])
+
+    async def test_izin_pes_pese(self):
+        async with self.app.run_test() as pilot:
+            s = await self.baslat(pilot)
+            await self.soru(pilot, s)
+            s.olay(olay="izin_bitti", no=7, sonuc="reddedildi")
+            await self.soru(pilot, s, no=8, site="iki.com")
+            self.assertEqual(len(self.app.query(opencoma.IzinPaneli)), 1)
+            self.assertIs(self.app.focused, self.app.panel)
+            self.assertFalse(self.app.query_one("#kutu").display)
+            await pilot.press("1", "enter")
+            self.assertEqual(s.gonderilen, [(8, "bir_kez")])
 
     async def test_sahte_soru_ve_markup(self):
         async with self.app.run_test() as pilot:
