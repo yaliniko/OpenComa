@@ -119,15 +119,11 @@ def outputs(folder: Path, limit: int = 200) -> list[str]:
 
 
 def new_window(root: Path, which: str):
-    """key, install or build: in a new PowerShell window."""
-    def quote(path):
-        return "'" + str(path).replace("'", "''") + "'"
-
-    command = {"key": f"& {quote(root / 'save-key.ps1')}",
-               "install": f"& {quote(root / 'vm' / 'install.ps1')}",
-               "build": f"Set-Location -LiteralPath {quote(root / 'service')}; cargo build --release"}[which]
-    # With -Command, an `exit` in the script does not close the window and the output stays readable.
-    subprocess.Popen([POWERSHELL, "-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", command],
+    """key, install or build: one part of setup.ps1, in a new PowerShell window."""
+    part = {"key": "Key", "install": "Vm", "build": "Build"}[which]
+    # -NoExit: the output stays readable.
+    subprocess.Popen([POWERSHELL, "-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass",
+                      "-File", str(root / "setup.ps1"), "-Only", part],
                      creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
 
 
@@ -136,7 +132,8 @@ def edit_rules(root: Path):
 
 
 def watch_screen():
-    subprocess.Popen([str(SYSTEM32 / "vmconnect.exe"), "localhost", "opencoma"])
+    """Hyper-V shows the screen only to administrators, so Windows asks."""
+    os.startfile(str(SYSTEM32 / "vmconnect.exe"), "runas", "localhost opencoma")
 
 
 def open_folder(folder: Path):

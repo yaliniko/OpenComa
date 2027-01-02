@@ -17,7 +17,7 @@ agent.py (VM) --hvsocket--> service (host) --> model API
 
 ## Usage
 
-Type `opencoma` in any terminal. It asks for administrator permission and opens in a new window; in an administrator terminal it opens in place. The UI is a single screen with a chat layout: write the task in the box at the bottom and press Enter; what the agent does flows above. Every task is independent, the agent does not remember the previous one.
+Type `opencoma` in any terminal. It opens in place, with normal rights. Windows asks for administrator permission once, at the first task (see [Administrator rights](#administrator-rights)). The UI is a single screen with a chat layout: write the task in the box at the bottom and press Enter; what the agent does flows above. Every task is independent, the agent does not remember the previous one.
 
 Python 3.12 or newer is required ([python.org](https://www.python.org/downloads/)). On the first start the packages are installed into `ui/.venv` (needs internet); later starts work offline.
 
@@ -27,6 +27,10 @@ Python 3.12 or newer is required ([python.org](https://www.python.org/downloads/
 | Ctrl+J | New line |
 | `/` | Command menu (`/file`, `/history`, `/folder`, `/screen`, `/status`, `/rules`, `/help`...) |
 | ↑ | Bring back the previous task |
+| Ctrl+A, Ctrl+X | Select all, cut (in the input box) |
+| Ctrl+C | Copy the selected text (select with the mouse); `/copy` copies the last answer |
+| Ctrl+V | Paste |
+| Right-click | Copy if text is selected in the conversation, otherwise paste |
 | Ctrl+O | Expand or collapse long output |
 | PageUp, PageDown | Scroll |
 | Esc (twice) | Cancel the running task |
@@ -34,7 +38,7 @@ Python 3.12 or newer is required ([python.org](https://www.python.org/downloads/
 
 To add a file, just paste its path into the box. Permission questions appear in place of the input box. No option is selected at first: pick one with the arrows or its number and press Enter; Esc denies.
 
-A single task can also be run without the UI (administrator PowerShell, in the project folder):
+A single task can also be run without the UI (PowerShell, in the project folder; Windows asks for administrator permission):
 
 ```powershell
 .\run.ps1 -Task "Summarize this table" -File C:\data.csv
@@ -44,32 +48,53 @@ A single task can also be run without the UI (administrator PowerShell, in the p
 
 | Path | Contents |
 | --- | --- |
-| `cli/` | The `opencoma` command: opens the UI (asks for administrator permission) |
+| `cli/` | The `opencoma` command: opens the UI |
 | `ui/` | The UI (Python, Textual). Tests: in the `ui` folder, with the packages installed, `python -m unittest test_ui` |
-| `run.ps1` | Runs one task (administrator) |
+| `setup.cmd`, `setup.ps1` | Installs everything |
+| `run.ps1` | Runs one task |
 | `service/` | The Rust service: model calls, limits, internet gateway, file transfer |
 | `service/settings.json` | The model and its price |
 | `rules.json` | Internet rules, limits, approval timeout |
 | `agent/agent.py` | The agent in the VM; sent from the host for every task |
 | `tasks/<id>/` | `task.txt`, `input/`, `output/`, `log.txt`, `network.txt`, `result.txt` |
-| `vm/install.ps1` | Installs the `opencoma` VM with Debian 13, XFCE and Chrome (administrator) |
-| `vm/uninstall.ps1` | Deletes the VM and its disk (administrator) |
-| `save-key.ps1` | Encrypts the API key and saves it in the `secrets/` folder |
+| `vm/control.ps1` | Starts and stops the VM (administrator, opened by `run.ps1`) |
+| `vm/install.ps1` | Installs or deletes the `opencoma` VM with Debian 13, XFCE and Chrome (administrator, opened by `setup.ps1`) |
+| `secrets/` | The API key, encrypted for your Windows user |
 | `deneme/02-ajan` | The first agent experiment (in Turkish); no longer used |
 
 ## Installation
 
-1. Put the [Debian 13.8 netinst ISO](https://cdimage.debian.org/cdimage/archive/13.8.0/amd64/iso-cd/) in the project folder.
-2. Run `cargo build --release` in the `service` folder.
-3. Save the API key with `save-key.ps1`.
-4. Run `vm/install.ps1` in an administrator PowerShell.
-5. Run `cargo install --path cli` in the project folder to install the `opencoma` command. Run it again if you move the folder.
+Double-click `setup.cmd`. It lists what it will do, waits for Enter, asks for the API key and does the rest:
 
-The installation has three stages: Debian without internet, XFCE and Chrome through the host, then a check. The model is not used. If the second or third stage is interrupted, the same command continues from that stage. VM: 4 cores, 6 GB RAM, at most 40 GB of disk, US keyboard layout, UTC. To watch it live: `vmconnect localhost opencoma`.
+- Installs what is missing with winget: Visual Studio C++ Build Tools, Rust, Python.
+- Builds the service and installs the `opencoma` command.
+- Turns on Hyper-V if it is off. This needs a restart; open `setup.cmd` again afterwards.
+- Downloads Debian 13.8 and installs the VM.
+
+It needs Windows 11 Pro, Enterprise or Education, virtualization turned on in the BIOS/UEFI, and 30 GB of free disk space; 16 GB of RAM is recommended. Windows asks for administrator permission on the way. If something fails, open it again: finished parts are skipped. Run it again if you move the folder.
+
+| Command | Action |
+| --- | --- |
+| `.\setup.cmd -Only Key` | Only saves the API key |
+| `.\setup.cmd -Only Build` | Only builds the service and the command |
+| `.\setup.cmd -Only Vm` | Only installs or updates the VM |
+| `.\setup.cmd -Uninstall` | Deletes the VM and its disk |
+
+The VM installation has three stages: Debian without internet, XFCE and Chrome through the host, then a check. The model is not used. If the second or third stage is interrupted, the setup continues from that stage. VM: 4 cores, 6 GB RAM, at most 40 GB of disk, US keyboard layout, UTC. To watch it live: `vmconnect localhost opencoma`.
 
 There is no password in the VM: automatic login and passwordless `sudo` are on.
 
-A VM installed by the older Turkish version does not work with this one. Run `vm/uninstall.ps1`, then `vm/install.ps1`.
+A VM installed by the older Turkish version does not work with this one. Run `.\setup.cmd -Uninstall`, then `setup.cmd`.
+
+## Administrator rights
+
+The UI, the Rust service and `run.ps1` run with normal rights. Only `vm/control.ps1` runs as administrator, because Hyper-V requires it:
+
+- It is opened at the first task and closes with the UI, so Windows asks once per session.
+- It accepts only `start` and `stop`, only for the `opencoma` VM, and only from your Windows user. If the task is interrupted, it stops the VM.
+- `/screen` and `/install` also need administrator rights and ask separately.
+
+The scripts are in a folder your user can write to. A program running under your user could change them before you approve the prompt; this separation does not protect against that.
 
 ## Internet rules
 

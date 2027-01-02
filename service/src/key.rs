@@ -4,7 +4,7 @@ use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData};
 
 pub fn read(path: &str) -> io::Result<String> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "The API key is invalid, save it again with save-key.ps1");
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "The API key is invalid, save it again with /key");
     let text = std::fs::read_to_string(path)?;
     let mut encrypted = Vec::new();
     for pair in text.trim().as_bytes().chunks(2) {

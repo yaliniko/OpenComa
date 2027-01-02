@@ -1,29 +1,35 @@
 """The OpenComa UI: a single-screen chat layout. The conversation flows above, the input box stays at the bottom.
 
-No text from the VM is ever interpreted as markup: always markup=False.
+No text from the VM is ever interpreted as Textual markup: always markup=False. The agent's words are shown as
+Markdown, without HTML and with links that do not open: a click must not take the user to an address the VM chose.
 The permission question appears in place of the input box, not in the feed; text in the feed cannot write there."""
 import json
 import os
 import queue
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Center, Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.theme import Theme
-from textual.widgets import OptionList, Static, TextArea
+from textual.widgets import Markdown, OptionList, Static, TextArea
 
+import clipboard
 import records
 from process import Process, clean
 
 ROOT = Path(__file__).resolve().parent.parent
 COMMANDS = {
-    "file": r"Add a file to the task: /file C:\data.csv (pasting the path also works)",
+    "file": r"Add a file to the task (or just paste its path)",
+    "copy": "Copy the last answer",
     "history": "Show past tasks",
     "folder": "Open the folder of the last task",
     "screen": "Watch the VM's screen",
@@ -40,13 +46,17 @@ COMMANDS = {
 HELP = "\n".join([
     "Enter sends, Ctrl+J starts a new line, ↑ brings back the previous task.",
     "Esc twice: cancel the task. Ctrl+O: expand/collapse long output. PageUp/PageDown: scroll. Ctrl+Q: quit.",
+    "Select with the mouse, then Ctrl+C or right-click: copy. Ctrl+V or right-click: paste.",
     "Every task is a clean page; the agent does not remember the previous one.", "",
     *(f"/{name:<10} {description}" for name, description in COMMANDS.items())])
 EXIT_CODE = re.compile(r"\n*\[exit code: (-?\d+)\]")
+HOST_NOTE = re.compile(r"\n\[host: ([\w.-]+) (needs|is denied)[^\]\n]*\]")  # written for the model, see agent.py
+MAX_MARKDOWN = 20_000
 WINDOWS_PATH = re.compile(r'"?[A-Za-z]:[\\/][^\n]*')
 MAX_BLOCKS = 400
 THEME = Theme(name="coma", primary="#a78bfa", secondary="#7dd3fc", accent="#a78bfa", warning="#fbbf24", error="#f87171",
-              success="#4ade80", foreground="#d4d4d8", background="#0e0e11", surface="#18181c", panel="#222228")
+              success="#4ade80", foreground="#e4e4e7", background="#0c0c0f", surface="#17171c", panel="#2a2a32")
+DIM = {"dim": "#85858f", "faint": "#5c5c67"}  # our own color variables
 
 
 def plain(text="", id: str | None = None, classes: str = "") -> Static:
@@ -55,6 +65,34 @@ def plain(text="", id: str | None = None, classes: str = "") -> Static:
 
 def duration(seconds: float) -> str:
     return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
+def hints(*pairs: tuple[str, str]) -> Content:
+    """Key hints for the footer: the key stands out, its meaning stays dim."""
+    return Content("   ").join(Content.assemble((key, "$foreground"), (f" {meaning}", "$dim")) for key, meaning in pairs)
+
+
+def markdown_parser() -> MarkdownIt:
+    """Keeps single line breaks and shows the address of a link, because links do not open."""
+    def adjust(state):
+        for block in state.tokens:
+            children, address = [], ""
+            for token in block.children or []:
+                if token.type == "softbreak":
+                    token.type = "hardbreak"
+                children.append(token)
+                if token.type == "link_open":
+                    address, start = str(token.attrs.get("href", "")), len(children)
+                elif token.type == "link_close" and address:
+                    if address.rstrip("/") not in "".join(t.content for t in children[start:]):
+                        children.append(Token("text", "", 0, content=f" ({address})"))
+                    address = ""
+            if block.children:
+                block.children = children
+
+    parser = MarkdownIt("gfm-like", {"html": False})
+    parser.core.ruler.push("adjust", adjust)
+    return parser
 
 
 class Mascot(Static):
@@ -89,53 +127,69 @@ def mascot_mood(code: int | None) -> str:
 
 
 class Block(Vertical):
-    """A single entry in the feed: a task, the agent's words, a command and its output, a warning or a result. Click to expand/collapse."""
+    """A single entry in the feed. Click to expand/collapse.
 
-    def __init__(self, kind: str, text: str, icon: str = "●", max_lines: int = 0):
+    task: what the user wrote. agent, result: the agent's words. command: a command and its output.
+    info, warning, error, success: one-line notes with an icon."""
+
+    def __init__(self, kind: str, text: str, icon: str = "", max_lines: int = 0, details: str = ""):
         super().__init__(classes=f"block {kind}")
-        self.text, self.max_lines = text, max_lines
+        self.text, self.icon, self.max_lines, self.details = text, icon, max_lines, details
         self.output: str | None = None
+        self.notes: list[str] = []  # short remarks under the output: exit code, refused sites
         self.expanded = self.ready = False
-        self.body, self.output_body = plain(classes="body"), plain(classes="body")
-        self.output_row = Horizontal(plain("└", classes="icon"), self.output_body, classes="output")
-        self.icon = icon
+        self.is_markdown = kind in ("agent", "result") and len(text) <= MAX_MARKDOWN
+        self.body = Markdown(text, parser_factory=markdown_parser, open_links=False) if self.is_markdown else plain(classes="body")
+        self.output_body = plain(classes="output")
 
     def compose(self) -> ComposeResult:
-        yield Horizontal(plain(self.icon, classes="icon"), self.body)
-        yield self.output_row
+        if self.icon:
+            yield Horizontal(plain(self.icon, classes="icon"), self.body)
+        else:
+            yield self.body
+        yield self.output_body
 
     def on_mount(self):
         self.ready = True
         self.draw()
 
-    def shorten(self, text: str, max_lines: int) -> str:
+    def shorten(self, text: str, max_lines: int) -> Content:
         lines = text.split("\n")
         if self.expanded or not max_lines or (len(lines) <= max_lines and all(len(s) <= 300 for s in lines)):
-            return text
+            return Content(text)
         short = "\n".join(s if len(s) <= 300 else s[:300] + "…" for s in lines[:max_lines])
         rest = len(lines) - max_lines
-        return short + (f"\n… +{rest} lines (Ctrl+O)" if rest > 0 else "")
+        return Content(short) + (Content.styled(f"\n+{rest} lines · ctrl+o", "$faint") if rest > 0 else Content(""))
 
     def draw(self):
-        if self.ready:
-            self.body.update(self.shorten(self.text, self.max_lines))
-            self.output_row.display = self.output is not None
-            self.output_body.update(self.shorten(self.output or "", 4))
+        if not self.ready:
+            return
+        if not self.is_markdown:
+            self.body.update(self.shorten(self.text, self.max_lines) + Content.styled(self.details, "$dim"))
+        parts = [self.shorten(self.output, 3)] if self.output else []
+        parts += [Content.styled(note, "$error") for note in self.notes]
+        self.output_body.display = self.output is not None
+        self.output_body.update(Content("\n").join(parts) if parts else Content.styled("no output", "$faint"))
 
     def set_output(self, text: str):
+        for site, problem in HOST_NOTE.findall(text):
+            self.notes.append(f"{site} needs your permission" if problem == "needs" else f"{site} is denied")
+        text = HOST_NOTE.sub("", text)
         m = EXIT_CODE.search(text)
         if m:
-            text = text[:m.start()] + ("" if m[1] == "0" else f"\nexit code {m[1]}") + text[m.end():]
+            text = text[:m.start()] + text[m.end():]
+            if m[1] != "0":
+                self.notes.insert(0, f"exit code {m[1]}")
             self.add_class("ok" if m[1] == "0" else "failed")
-        self.output = text.strip("\n") or "(no output)"
+        self.output = text.strip("\n")
         self.draw()
 
     def set_expanded(self, expanded: bool):
         self.expanded = expanded
         self.draw()
 
-    def on_click(self):
-        if not self.screen.get_selected_text():  # do not toggle while selecting text
+    def on_click(self, event: events.Click):
+        if event.button == 1 and not self.screen.get_selected_text():  # do not toggle while selecting text
             self.set_expanded(not self.expanded)
 
 
@@ -148,6 +202,8 @@ class Prompt(TextArea):
             app.submit()
         elif key in ("ctrl+j", "shift+enter", "ctrl+enter", "alt+enter"):
             self.insert("\n")
+        elif key == "ctrl+a":
+            self.select_all()
         elif key in ("up", "down") and app.menu_kind:
             app.move_menu(-1 if key == "up" else 1)
         elif key == "tab":
@@ -160,11 +216,21 @@ class Prompt(TextArea):
         event.prevent_default()
 
     async def _on_paste(self, event: events.Paste):
-        text = event.text.strip()
-        if WINDOWS_PATH.fullmatch(text) and os.path.exists(text.strip('"')):
-            self.app.add_file(text)
-            event.stop()
-            event.prevent_default()
+        """The terminal pasted: some do it themselves on Ctrl+V."""
+        event.stop()
+        event.prevent_default()
+        self.paste(event.text)
+
+    def action_paste(self):
+        self.paste(self.app.clipboard)
+
+    def paste(self, text: str):
+        text = clean(text.replace("\r\n", "\n").replace("\r", "\n"))
+        path = text.strip()
+        if WINDOWS_PATH.fullmatch(path) and os.path.exists(path.strip('"')):
+            self.app.add_file(path)
+        elif text:
+            self.move_cursor(self.replace(text, *self.selection, maintain_selection_offset=False).end_location)
 
     def write(self, text: str):
         self.text = text
@@ -176,8 +242,9 @@ class Choice(Static):
         super().__init__(markup=False, classes="choice")
         self.index, self.label = index, label
 
-    def on_click(self):
-        self.app.question.answer(self.index)
+    def on_click(self, event: events.Click):
+        if event.button == 1:  # right-click copies and pastes, it must never allow a site
+            self.app.question.answer(self.index)
 
 
 class PermissionPanel(Vertical, can_focus=True):
@@ -193,14 +260,14 @@ class PermissionPanel(Vertical, can_focus=True):
         self.remaining = plain(id="remaining")
         self.choices = [("once", "1", "Yes, just once"), ("task", "2", "Yes, for this task")]
         if always:
-            self.choices.append(("always", "3", "Yes, always (added to the rules)"))
-        self.choices.append(("deny", "0", "No (Esc)"))
+            self.choices.append(("always", "3", "Yes, always (adds a rule)"))
+        self.choices.append(("deny", "0", "No"))
 
     def compose(self) -> ComposeResult:
-        yield plain("The agent wants to connect to this site:", classes="heading")
+        yield plain("The agent wants to connect to", classes="heading")
         yield plain(self.site, "site")
         for i, (_, key, label) in enumerate(self.choices):
-            yield Choice(i, f"{key}. {label}")
+            yield Choice(i, f"{key}  {label}")
         yield self.remaining
 
     def on_mount(self):
@@ -211,12 +278,13 @@ class PermissionPanel(Vertical, can_focus=True):
 
     def tick(self):
         self.remaining.update(
-            f"↑↓ or number: select · Enter: confirm · denied if not answered within {duration(max(0, self.deadline - time.monotonic()))}")
+            hints(("↑↓", "select"), ("enter", "confirm"), ("esc", "deny"))
+            + Content.styled(f"   denied in {duration(max(0, self.deadline - time.monotonic()))}", "$dim"))
 
     def draw(self):
         for c in self.query(Choice):
             c.set_class(c.index == self.selected, "selected")
-            c.update(("› " if c.index == self.selected else "  ") + c.label)
+            c.update(c.label)
 
     def _on_key(self, event: events.Key):
         key, now = event.key, time.monotonic()
@@ -251,47 +319,65 @@ class OpenComa(App):
     BINDINGS = [Binding("ctrl+q", "quit", priority=True), Binding("ctrl+o", "toggle_blocks", priority=True),
                 Binding("escape", "escape"), Binding("pageup", "scroll_feed(-1)", priority=True),
                 Binding("pagedown", "scroll_feed(1)", priority=True)]
+    # Everything lines up on one column: a 1-wide bar or blank, 2 blanks, then text.
     CSS = """
     Screen { background: $background; align: center top; }
-    #column { width: 100%; max-width: 120; height: 100%; }
-    .empty #feed { height: 45%; align: center bottom; }
-    #feed { height: 1fr; padding: 1 2 0 2; scrollbar-size-vertical: 1; scrollbar-color: $panel;
-            scrollbar-background: $background; }
-    #welcome { height: auto; margin-bottom: 1; align-horizontal: center; }
+    #column { width: 100%; max-width: 110; height: 100%; padding: 0 1; }
+    #column.empty { max-width: 84; }
+
+    #feed { height: 1fr; padding-top: 1; scrollbar-size-vertical: 1; scrollbar-color: $panel; scrollbar-color-hover: $faint;
+            scrollbar-color-active: $faint; scrollbar-background: $background; scrollbar-background-hover: $background;
+            scrollbar-background-active: $background; }
+    .empty #feed { height: 45%; min-height: 12; align: center bottom; }
+    #welcome { height: auto; margin-bottom: 1; display: none; }
+    .empty #welcome { display: block; }
+    #welcome Center { height: auto; }
     .mascot { width: 13; height: 4; margin-bottom: 1; color: $primary; }  /* body exactly centered, z's on the right */
-    #intro { width: 100%; height: auto; text-align: center; color: $text-muted; }
-    .block { height: auto; margin-bottom: 1; }
+    #intro { width: 100%; height: auto; text-align: center; color: $dim; }
+
+    .block { height: auto; margin-bottom: 1; padding: 0 1 0 3; }
     .block Horizontal { height: auto; }
-    .icon { width: 2; color: $text-muted; }
+    .icon { width: 2; }
     .body { width: 1fr; height: auto; }
-    .output, .output .icon { color: $text-muted; }
-    .output { padding-left: 2; }
-    .task { background: $surface; border-left: outer $primary; padding: 0 1; }
-    .task .icon { color: $primary; }
-    .command > Horizontal > .body { color: $secondary; }
-    .ok > Horizontal > .icon, .success .icon { color: $success; }
-    .ok > .output > .icon { color: $text-muted; }
-    .failed > Horizontal > .icon, .error .icon, .error .body { color: $error; }
+    .output { height: auto; display: none; color: $dim; border-left: solid $panel; padding-left: 1; }
+    .task { background: $surface; border-left: outer $faint; padding: 1 1 1 2; }
+    .command .icon { color: $faint; }
+    .command.ok .icon { color: $success; }
+    .command.failed .icon { color: $error; }
+    .command .body { color: $secondary; }
+    .info .body { color: $dim; }
+    .info .icon { color: $faint; }
+    .success .icon, .success .body { color: $success; }
     .warning .icon, .warning .body { color: $warning; }
-    .info .body { color: $text-muted; }
-    #progress { height: 1; margin: 0 2; color: $primary; display: none; }
-    #menu { height: auto; max-height: 9; margin: 0 2; border: none; background: $surface; display: none;
-            scrollbar-size-vertical: 1; }
-    #box { height: auto; margin: 0 1; border: round $panel; padding: 0 1; }
-    #box:focus-within { border: round $primary; }
-    #mark { width: 2; color: $primary; text-style: bold; }
-    #prompt { height: auto; min-height: 1; max-height: 8; border: none; padding: 0; background: $background; }
+    .error .icon, .error .body { color: $error; }
+
+    Markdown { height: auto; padding: 0; margin: 0; background: transparent; }
+    Markdown > * { margin: 0 0 1 0; }
+    Markdown > *:last-child { margin-bottom: 0; }
+    MarkdownH1, MarkdownH2, MarkdownH3, MarkdownH4, MarkdownH5, MarkdownH6 {
+        color: $foreground; background: transparent; text-style: bold; content-align: left middle; text-align: left; }
+    MarkdownFence { background: $surface; }
+
+    #progress { height: 1; margin-bottom: 1; padding-left: 3; display: none; }
+    #files { height: auto; margin-bottom: 1; padding-left: 3; color: $secondary; display: none; }
+    #box { height: auto; background: $surface; border-left: outer $primary; padding: 1 2; }
+    #prompt { height: auto; min-height: 1; max-height: 8; border: none; padding: 0; background: $surface; }
     #prompt:focus { border: none; }
-    #files { height: auto; margin: 0 2; color: $secondary; display: none; }
-    #footer { height: 1; margin: 0 2; color: $text-muted; }
-    #footer_left { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+    #menu { height: auto; max-height: 14; margin-top: 1; padding: 0; border: none; background: $background; display: none;
+            scrollbar-size-vertical: 1; scrollbar-color: $panel; scrollbar-background: $background; }
+    #menu > .option-list--option { padding: 0 1 0 3; }
+    #menu > .option-list--option-highlighted { background: $panel; text-style: none; }
+    #footer { height: 1; margin: 1 0; padding: 0 1 0 3; }
+    #footer_left { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; color: $faint; }
     #footer_right { width: auto; height: 1; }
-    PermissionPanel { height: auto; margin: 0 1; border: round $warning; padding: 0 1; }
-    PermissionPanel .heading { text-style: bold; }
-    #site { color: $warning; text-style: bold; margin: 0 0 1 2; }
+
+    PermissionPanel { height: auto; background: $surface; border-left: outer $warning; padding: 1 1 1 0; }
+    PermissionPanel .heading { padding-left: 2; color: $dim; }
+    #site { padding-left: 2; color: $warning; text-style: bold; margin-bottom: 1; }
+    .choice { height: 1; padding-left: 2; }
     .choice:hover { background: $panel; }
-    .selected { color: $warning; text-style: bold; }
-    #remaining { color: $text-muted; margin-top: 1; }
+    .selected { background: $warning 20%; color: $warning; }
+    #remaining { padding-left: 2; margin-top: 1; }
     """
 
     def __init__(self, root: Path = ROOT, make_process=Process):
@@ -309,25 +395,28 @@ class OpenComa(App):
         self.phase, self.steps, self.cost, self.started, self.limits = "", 0, 0.0, 0.0, {}
         self.cancelling = self.quitting = self.all_expanded = False
         self.last_press = ("", 0.0)
+        self.marked = ""  # text selected in the feed
+
+    def get_theme_variable_defaults(self) -> dict[str, str]:
+        return DIM
 
     def compose(self) -> ComposeResult:
         # On a wide screen everything stays in the middle column; with no conversation ("empty") the input box is mid-screen.
         with Vertical(id="column", classes="empty"):
             with VerticalScroll(id="feed", can_focus=False):
                 with Vertical(id="welcome"):
-                    yield Mascot()
+                    yield Center(Mascot())
                     yield plain(id="intro")
             yield plain(id="progress")
             yield plain(id="files")
-            with Horizontal(id="box"):
-                yield plain("›", "mark")
-                yield Prompt(id="prompt", compact=True, highlight_cursor_line=False, placeholder="What should I do?  ( / for commands )")
+            with Vertical(id="box"):
+                yield Prompt(id="prompt", compact=True, highlight_cursor_line=False, placeholder="What should I do?")
             menu = OptionList(id="menu", markup=False, compact=True)
             menu.can_focus = False
             yield menu
             with Horizontal(id="footer"):
                 yield plain(id="footer_left")
-                yield plain("Ctrl+O expand/collapse · Ctrl+Q quit", "footer_right")
+                yield plain(id="footer_right")
 
     def on_mount(self):
         self.register_theme(THEME)
@@ -339,19 +428,51 @@ class OpenComa(App):
             model = json.loads((self.root / "service" / "settings.json").read_text("utf-8-sig"))["model"]
         except (OSError, ValueError, KeyError, TypeError):
             model = "unknown model"
-        self.query_one("#footer_left", Static).update(f"{clean(model).split('/')[-1]} · VM without a network adapter")
+        self.query_one("#footer_left", Static).update(clean(model).split("/")[-1])
         self.show_welcome()
         self.prompt.focus()
-        self.set_interval(1, self.tick)
+        self.tick()
+        self.set_interval(0.5, self.tick)
         self.set_interval(0.1, self.read_events)
 
-    def on_click(self):
+    def on_click(self, event: events.Click):
         (self.question or self.prompt).focus()
+        if event.button == 3:
+            if self.marked:
+                self.copy_to_clipboard(self.marked)
+                self.marked = ""
+            elif not self.question:
+                self.prompt.action_paste()
+        elif not self.screen.get_selected_text():
+            self.marked = ""
+
+    def on_text_selected(self):
+        # Kept here because pressing the right button already clears the selection on the screen.
+        self.marked = self.screen.get_selected_text() or self.marked
+
+    # --- Clipboard: Textual's copy, cut and paste all go through these two ---
+
+    @property
+    def clipboard(self) -> str:
+        try:
+            return clipboard.read()
+        except OSError as e:
+            self.notify(str(e), severity="error", markup=False)
+            return ""
+
+    def copy_to_clipboard(self, text: str):
+        if not text:
+            return
+        try:
+            clipboard.write(text)
+            self.notify("Copied.", timeout=2)
+        except OSError as e:
+            self.notify(str(e), severity="error", markup=False)
 
     # --- Feed ---
 
-    def add(self, kind: str, text, icon: str = "●", max_lines: int = 0) -> Block:
-        block = Block(kind, clean(text), icon, max_lines)
+    def add(self, kind: str, text, icon: str = "", max_lines: int = 0, details: str = "") -> Block:
+        block = Block(kind, clean(text), icon, max_lines, clean(details))
         block.expanded = self.all_expanded
         self.query_one("#column").remove_class("empty")
         self.feed.mount(block)
@@ -361,7 +482,7 @@ class OpenComa(App):
         return block
 
     def show_welcome(self):
-        lines = [Content.styled("OpenComa", "bold $foreground"), Content("Waiting in a coma. Write a task to wake it up.")]
+        lines = [Content.styled("OpenComa", "bold $foreground"), Content("In a coma. Write a task to wake it up.")]
         for name, description, fix in records.status(self.root):
             if fix:
                 lines.append(Content.styled(f"✗ {name}: {clean(description)} → /{fix}", "$warning"))
@@ -384,7 +505,7 @@ class OpenComa(App):
     def on_text_area_changed(self):
         text = self.prompt.text
         if text.startswith("/") and not re.search(r"\s", text):
-            self.open_menu("command", [(name, f"/{name:<10} {d}") for name, d in COMMANDS.items() if name.startswith(text[1:].lower())])
+            self.open_menu("command", [(name, Content.assemble((f"/{name:<10} ", "$primary"), (d, "$dim"))) for name, d in COMMANDS.items() if name.startswith(text[1:].lower())])
         elif self.menu_kind == "command" or text:
             self.close_menu()
 
@@ -395,7 +516,7 @@ class OpenComa(App):
         menu = self.query_one("#menu", OptionList)
         self.menu_kind, self.menu_data = kind, [data for data, _ in items]
         menu.clear_options()
-        menu.add_options([Content(label) for _, label in items])
+        menu.add_options([label for _, label in items])
         menu.highlighted = 0
         menu.display = True
 
@@ -426,6 +547,8 @@ class OpenComa(App):
             self.run_command(data)
 
     def submit(self):
+        if self.menu_kind == "command" and not self.prompt.text.startswith("/"):
+            self.close_menu()  # pasted text and Enter can arrive before the menu notices the change
         if self.menu_kind:
             self.pick_from_menu(self.query_one("#menu", OptionList).highlighted or 0)
             return
@@ -448,6 +571,12 @@ class OpenComa(App):
         try:
             if name == "file":
                 self.add_file(arg)
+            elif name == "copy":
+                answers = [b for b in self.feed.query(Block) if b.has_class("result")] or [b for b in self.feed.query(Block) if b.has_class("agent")]
+                if answers:
+                    self.copy_to_clipboard(answers[-1].text)
+                else:
+                    self.notify("There is no answer to copy yet.")
             elif name == "history":
                 self.open_history()
             elif name == "folder":
@@ -456,7 +585,7 @@ class OpenComa(App):
                 else:
                     self.notify("Run a task first or pick one with /history.")
             elif name == "screen":
-                records.watch_screen()
+                self.open_elevated(records.watch_screen)
             elif name == "status":
                 self.show_status()
             elif name == "rules":
@@ -486,6 +615,18 @@ class OpenComa(App):
         except (OSError, AttributeError) as e:
             self.notify(str(e), severity="error", markup=False)
 
+    def open_elevated(self, start):
+        """In a thread: the call returns only when the Windows permission prompt is answered."""
+        def run():
+            try:
+                start()
+            except OSError as e:
+                message = "Administrator permission was not given." if getattr(e, "winerror", 0) == 1223 else str(e)
+                self.call_from_thread(self.notify, message, severity="error", markup=False)
+
+        self.notify("Windows will ask for administrator permission.")
+        threading.Thread(target=run, daemon=True).start()
+
     def add_file(self, path: str):
         path = path.strip().strip('"')
         if not path:
@@ -514,14 +655,15 @@ class OpenComa(App):
         items = []
         for folder in records.history(self.root, 50):
             r = records.read_result(folder)
-            items.append((folder, f"{records.date(folder.name)}  {records.code_meaning(r.code)}  {records.first_line(folder)[:80]}"))
+            color = "$success" if r.code == 0 else "$faint" if r.code in (None, 6, 9) else "$error"
+            items.append((folder, Content.assemble((f"{records.date(folder.name)}  ", "$dim"), ("● ", color), records.first_line(folder)[:80])))
         if items:
             self.open_menu("history", items)
         else:
             self.notify("No tasks yet.")
 
     def show_past_task(self, folder: Path):
-        self.add("task", records.first_line(folder), "›")
+        self.add("task", records.first_line(folder))
         r = records.read_result(folder)
         self.show_result(folder, r.code, r.text, f"{r.steps} steps · ${r.cost}" if r.steps else "")
 
@@ -539,12 +681,12 @@ class OpenComa(App):
             self.notify(str(e), severity="error", markup=False)
             return
         files = "".join(f"\n+ {Path(f).name or f}" for f in self.files)
-        self.add("task", task + files, "›", max_lines=12)
+        self.add("task", task + files, max_lines=12)
         self.previous, self.files = task, []
         self.show_files()
         self.prompt.write("")
         self.feed.anchor()
-        self.phase, self.steps, self.cost, self.started = "The VM is waking up", 0, 0.0, time.monotonic()
+        self.phase, self.steps, self.cost, self.started = "Starting", 0, 0.0, time.monotonic()
         self.limits = records.limits(self.root)
         self.done = self.command_block = None
         self.cancelling = False
@@ -554,15 +696,17 @@ class OpenComa(App):
     def tick(self):
         if not self.is_running:  # widgets are removed while closing, the timer may fire once more
             return
-        row = self.query_one("#progress", Static)
+        row, keys = self.query_one("#progress", Static), self.query_one("#footer_right", Static)
         row.display = self.process is not None
         if not self.process:
+            keys.update(hints(("/", "commands"), ("ctrl+q", "quit")))
             return
+        keys.update(hints(("ctrl+o", "expand")) if self.question or self.cancelling else hints(("esc esc", "cancel"), ("ctrl+o", "expand")))
         elapsed, l = time.monotonic() - self.started, self.limits
-        face = "o_?" if self.question else "-_-" if int(elapsed) % 5 == 4 else "o_o"
+        face, color = ("o_?", "$warning") if self.question else ("-_-" if int(elapsed * 2) % 8 == 7 else "o_o", "$primary")
         phase = "Cancelling, the VM is shutting down" if self.cancelling else "Waiting for your permission" if self.question else self.phase
-        row.update(f"{face} {phase}… {duration(elapsed)}/{l.get('time_min', '?')} min · step {self.steps}/{l.get('steps', '?')} · "
-                   f"${self.cost:.4f}" + ("" if self.question or self.cancelling else " · Esc Esc: cancel"))
+        row.update(Content.assemble((face, color), f"  {phase}", (
+            f"   {duration(elapsed)} of {l.get('time_min', '?')} min · step {self.steps} of {l.get('steps', '?')} · ${self.cost:.4f}", "$dim")))
 
     def read_events(self):
         if not self.process or not self.is_running:
@@ -583,7 +727,7 @@ class OpenComa(App):
                 continue
             if kind == "text":
                 if data.strip():
-                    self.add("info", data, " ")
+                    self.add("info", data)
             elif kind == "end":
                 self.finish(data)
                 return
@@ -592,7 +736,9 @@ class OpenComa(App):
 
     def handle(self, e: dict):
         name = e["event"]
-        if name == "ready":
+        if name == "stage":
+            self.phase = "Waiting for the Windows administrator prompt" if e.get("stage") == "administrator" else "The VM is waking up"
+        elif name == "ready":
             self.phase = "Working"
         elif name == "log":
             self.show_log(str(e.get("text", "")))
@@ -612,7 +758,7 @@ class OpenComa(App):
             self.bell()
         elif name == "permission_done":
             if self.question and self.question.number == e.get("id"):
-                self.add("warning", f"Permission · {self.question.site}: {e.get('result', '')}", "?")
+                self.add("info", f"{self.question.site}: {e.get('result', '')}", "?")
                 self.close_question()
         elif name == "done":
             self.done = e
@@ -625,7 +771,7 @@ class OpenComa(App):
         if text.startswith("? PERMISSION: ") or self.question and text.startswith(f"? {self.question.site}: "):
             return
         if text.startswith("$ "):
-            self.command_block = self.add("command", text[2:], max_lines=3)
+            self.command_block = self.add("command", text[2:], "$", max_lines=3)
         elif self.command_block:
             self.command_block.set_output(clean(text))
             self.command_block = None
@@ -661,11 +807,12 @@ class OpenComa(App):
         self.last_folder = folder or self.last_folder
         if text.strip():
             self.add("result", text.strip()[:100_000])
-        summary = records.code_meaning(code) + (f" (code {code})" if code else "") + (f" · {details}" if details else "")
+        details = "".join(f" · {d}" for d in (f"code {code}" if code else "", details) if d)
         names = records.outputs(folder) if folder else []
         if names:
-            summary += "\nFiles: " + ", ".join(names) + "  → /folder"
-        self.add("success" if code == 0 else "warning" if code in (None, 6, 9) else "error", summary, "✓" if code == 0 else "✗", max_lines=6)
+            details += "\n" + "\n".join(names[:8]) + (f"\n+{len(names) - 8} files" if len(names) > 8 else "") + "\n/folder opens them"
+        self.add("success" if code == 0 else "warning" if code in (None, 6, 9) else "error", records.code_meaning(code),
+                 "✓" if code == 0 else "✗", details=details)
 
     # --- Cancelling and quitting ---
 

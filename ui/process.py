@@ -9,11 +9,14 @@ import subprocess
 import tempfile
 import threading
 import unicodedata
+import uuid
 from pathlib import Path
 
-# Full paths, so that program names are not looked up on the search path while running as administrator.
+# Full paths, so that program names are not looked up on the search path.
 SYSTEM32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
 POWERSHELL = str(SYSTEM32 / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+# One administrator helper (vm/control.ps1) serves all tasks of this program; it exits together with it.
+PIPE = f"opencoma-{uuid.uuid4().hex}"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 DIRECTION_CHARACTERS = {0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
 
@@ -22,6 +25,10 @@ def clean(text) -> str:
     """Drops characters that could drive the screen or change the reading direction of the text."""
     return "".join(c for c in str(text)
                    if c in "\n\t" or (unicodedata.category(c) != "Cc" and ord(c) not in DIRECTION_CHARACTERS))
+
+
+def helper_running() -> bool:
+    return PIPE in os.listdir("\\\\.\\pipe\\")
 
 
 def parse_line(line: str, stdout: bool):
@@ -51,7 +58,8 @@ class Process:
         try:
             self.p = subprocess.Popen(
                 [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                 "-File", str(root / "run.ps1"), "-RequestFile", self.request],
+                 "-File", str(root / "run.ps1"), "-RequestFile", self.request,
+                 "-Pipe", PIPE, "-Owner", str(os.getpid()), *(["-HelperRunning"] if helper_running() else [])],
                 cwd=root, env={**os.environ, "OPENCOMA_JSON": "1"}, creationflags=NO_WINDOW,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError:

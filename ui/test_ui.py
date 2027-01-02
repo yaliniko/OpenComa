@@ -46,6 +46,11 @@ class UI(unittest.IsolatedAsyncioTestCase):
         patch = mock.patch.object(records, "status", lambda root: READY)
         patch.start()
         self.addCleanup(patch.stop)
+        self.copied = [""]  # the tests must not touch the real clipboard
+        for name, fake in (("read", lambda: self.copied[-1]), ("write", self.copied.append)):
+            patch = mock.patch.object(opencoma.clipboard, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
         self.app = opencoma.OpenComa(self.root, Fake)
 
     async def asyncSetUp(self):
@@ -137,9 +142,25 @@ class UI(unittest.IsolatedAsyncioTestCase):
             p.event(event="net", text="block [bold]x:443 (denied site)")
             await self.settle(pilot)
             self.assertIsNone(self.app.question)
-            self.assertEqual(str(self.blocks("agent")[1].body.render()), "[red]red[/] [link=http://a]b[/link] [31m")
+            self.assertEqual(str(self.blocks("agent")[1].query("MarkdownParagraph").first().render()), "[red]red[/] [link=http://a]b[/link] [31m")
             self.assertIn("[bold]x:443", str(self.blocks("warning")[0].body.render()))
             self.assertEqual(p.sent, [])
+
+    async def test_markdown_hides_nothing(self):
+        async with self.app.run_test() as pilot:
+            p = await self.start(pilot)
+            p.event(event="log", text="one <b>two</b>\n[click](https://evil.com/a) https://same.com")
+            await self.settle(pilot)
+            text = str(self.blocks("agent")[0].query("MarkdownParagraph").first().render())
+            self.assertEqual(text, "one <b>two</b>\nclick (https://evil.com/a) https://same.com")
+
+    async def test_host_note_is_for_the_model(self):
+        async with self.app.run_test() as pilot:
+            p = await self.start(pilot)
+            p.event(event="log", text="$ curl a.com")
+            p.event(event="log", text="\n[exit code: 56]\n[host: a.com needs the user's permission. Call the request_permission tool.]")
+            await self.settle(pilot)
+            self.assertEqual(str(self.blocks("command")[0].output_body.render()), "exit code 56\na.com needs your permission")
 
     async def test_command_and_output(self):
         async with self.app.run_test() as pilot:
@@ -189,15 +210,65 @@ class UI(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await pilot.pause()
             self.assertIn("[red]ok", self.blocks("result")[0].text)
-            self.assertIn("[red].txt", self.blocks("error")[0].text)
+            self.assertIn("[red].txt", self.blocks("error")[0].details)
             self.assertEqual(self.app.last_folder, old)
             p = await self.start(pilot)
             p.event(event="done", code=8, result="crashed [x]", steps=None, cost=None)
             p.events.put(("end", 8))
             await self.settle(pilot)
             self.assertIn("crashed [x]", self.blocks("result")[-1].text)
-            self.assertIn("code 8", self.blocks("error")[-1].text)
+            self.assertIn("code 8", self.blocks("error")[-1].details)
             self.assertIsNone(self.app.process)
+
+    async def test_copy_and_paste(self):
+        async with self.app.run_test() as pilot:
+            self.copied.append("one\r\ntwo\x1b")
+            await pilot.press("ctrl+v")
+            self.assertEqual(self.app.prompt.text, "one\ntwo")
+            await pilot.press("ctrl+a", "ctrl+c")
+            self.assertEqual(self.copied[-1], "one\ntwo")
+            await pilot.press("ctrl+x")
+            self.assertEqual(self.app.prompt.text, "")
+            self.copied.append(f'"{self.root / "rules.json"}"')  # a copied path becomes a file
+            await pilot.press("ctrl+v")
+            self.assertEqual((self.app.prompt.text, self.app.files), ("", [str(self.root / "rules.json")]))
+
+            self.copied.append("right")
+            await pilot.click("#prompt", button=3)
+            self.assertEqual(self.app.prompt.text, "right")
+            self.app.prompt.write("")
+            self.app.add("result", "the **answer**")
+            await pilot.pause()
+            self.app.run_command("copy")
+            self.assertEqual(self.copied[-1], "the **answer**")
+
+    async def test_copying_from_the_feed(self):
+        for button in (None, 3):
+            with self.subTest(button=button):
+                self.app = opencoma.OpenComa(self.root, Fake)
+                async with self.app.run_test() as pilot:
+                    block = self.app.add("info", "hello world")
+                    await self.settle(pilot)
+                    await pilot.mouse_down(block.body, offset=(0, 0))
+                    await pilot.hover(block.body, offset=(5, 0))
+                    await pilot.mouse_up(block.body, offset=(5, 0))
+                    await pilot.pause()
+                    if button:
+                        await pilot.click(block.body, button=3)
+                    else:
+                        await pilot.press("ctrl+c")
+                    self.assertIn(self.copied[-1], ("hello", "hello "))
+                    self.assertEqual(self.app.prompt.text, "")
+                    self.copied.append("")
+
+    async def test_right_click_never_allows(self):
+        async with self.app.run_test() as pilot:
+            p = await self.start(pilot)
+            await self.ask(pilot, p)
+            await pilot.click(opencoma.Choice, button=3)
+            self.assertEqual(p.sent, [])
+            await pilot.click(opencoma.Choice)
+            self.assertEqual(p.sent, [(7, "once")])
 
     async def test_adding_files(self):
         file = self.root / "a b [1] é.txt"
