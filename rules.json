@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "default": "ask",
+  "limits": { "time_min": 30, "steps": 60, "cost_usd": 0.5, "output_mb": 1024 },
+  "rules": [
+    { "id": "internet", "action": "net.connect", "decision": "allow" },
+    { "id": "example-ask", "action": "net.connect", "when": { "domain": ["example.org"] }, "decision": "ask" },
+    { "id": "example-deny", "action": "net.connect", "when": { "domain": ["example.net"] }, "decision": "deny" }
+  ],
+  "approval": { "timeout_min": 15, "no_answer": "deny" }
+}

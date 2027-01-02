@@ -1,13 +1,15 @@
-servis/target/
-gorevler/
+service/target/
+cli/target/
+tasks/
 __pycache__/
 
-# Gizli bilgiler
+# Secrets
 .env
 .env.*
-anahtar.txt
+api-key.txt
 
 *.iso
-gizli/
-vm/calisma/
+secrets/
+vm/work/
 .venv/
+CLAUDE.md
